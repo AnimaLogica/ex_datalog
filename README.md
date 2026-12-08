@@ -47,7 +47,7 @@ It continues to influence modern databases, compilers, static analysis tools, kn
 - **Provenance / derivation explain** (`explain: true`)
 - **Telemetry** integration (`:telemetry` events for query/planner lifecycle)
 - **Deterministic**: same program + same facts = same result regardless of backend
-- 871 tests, 0 failures, credo clean
+- 881 tests, 0 failures, credo clean
 
 ## Installation
 
@@ -56,7 +56,7 @@ Add `ex_datalog` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_datalog, "~> 0.5.0"}
+    {:ex_datalog, "~> 0.6.0"}
   ]
 end
 ```
@@ -460,6 +460,7 @@ reference.
 - [Storage Backends](docs/storage_backends.md) — Map vs ETS, options, capabilities, determinism guarantee
 - [Migration: Builder API → DSL](docs/migration_dsl.md) — migrate existing builder-API code to the Schema DSL
 - [Migration: v0.4 → v0.5](docs/migration_v0.5.md) — aggregates, callbacks, magic sets, and planner changes
+- [Migration: v0.5 → v0.6](docs/migration_v0.6.md) — provenance keeps every derivation, with grounded bodies
 - [DSL Articles](docs/articles/01_why_datalog_on_the_beam.md) — why Datalog on the BEAM, building the DSL, rules as macros, queries, negation, planning, aggregates, callbacks, magic sets
 - [Quickstart Tutorial](livebooks/quickstart.livemd) — interactive Livebook walkthrough
 - [DSL Tutorial](livebooks/ex_datalog_dsl.livemd) — interactive DSL walkthrough
@@ -534,6 +535,7 @@ The following references are highly recommended for understanding both the theor
 | v0.4.0 | Schema DSL (`use ExDatalog.Schema`), `relation`, `fact`, `rule`, `query` macros, `not_` negation, constraint DSL, post-materialization queries |
 | v0.4.1 | DSL review fixes: correct uppercase-variable docs, clean aggregate error, query/find validation, unified `DSL.CompileError`, 792 tests |
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
+| v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
 | v1.0.0 | Stable public API, hardened production semantics |
 
 ## License
