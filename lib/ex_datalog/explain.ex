@@ -12,11 +12,16 @@ defmodule ExDatalog.Explain do
 
   ## Provenance semantics
 
-  Provenance tracks **one** rule per derived fact. When multiple rules derive
-  the same tuple, the last rule processed in the most recent iteration wins.
-  This is an engine-internal ordering, not a canonical "first derivation".
-  Users should treat provenance as "a rule that derived this fact", not "the
-  rule that derived this fact".
+  A base fact is `:base`. A derived fact is a list of derivations. Each
+  derivation records the rule id and the grounded positive body atoms of
+  that firing. `explain/3` returns the first derivation. `explain_all/3`
+  returns every one. A fact that is reached again while its own derivation
+  is being built is a cycle node: `cycle` is true, `rule_id` is nil, and
+  `children` is empty. That node is not a base proof.
+
+  Below the fact being explained, each derived body fact is expanded through
+  its first recorded derivation. The first derivation is the one from the
+  earliest iteration, so it never depends on a fact derived after it.
 
   ## Usage
 
@@ -27,7 +32,7 @@ defmodule ExDatalog.Explain do
   body atom back to its own derivation. EDB facts terminate as `:base_fact`.
   """
 
-  alias ExDatalog.{IR, Knowledge}
+  alias ExDatalog.Knowledge
 
   defmodule Node do
     @moduledoc """
@@ -36,19 +41,30 @@ defmodule ExDatalog.Explain do
     ## Fields
 
     - `fact` — the derived tuple.
-    - `rule_id` — which rule produced this fact (references the IR rule).
-    - `children` — derivation nodes for the body atoms that contributed.
-      Only positive body atoms have children; negative atoms and constraints
-      do not.
+    - `rule_id` — which rule produced this fact, or nil for a cycle.
+    - `children` — one entry per grounded positive body atom. A base atom
+      is `:base_fact`. A derived atom is a node. Negative atoms and
+      constraints do not appear.
+    - `grounds` — `{relation, tuple}` for each positive body atom, in order.
+    - `id` — `{relation, tuple}`. Two nodes with the same id are the same fact.
+    - `cycle` — true when this node is a repeated fact, not a proof.
+    - `missing` — true when the provenance has no origin for this body fact.
+      The engine records an origin for every fact it stores, so this only
+      happens when the provenance was built or edited by hand. The node is
+      not a proof.
     """
 
-    @enforce_keys [:fact, :rule_id, :children]
-    defstruct [:fact, :rule_id, :children]
+    @enforce_keys [:fact, :children]
+    defstruct [:fact, :rule_id, :children, :id, cycle: false, missing: false, grounds: []]
 
     @type t :: %__MODULE__{
             fact: tuple(),
-            rule_id: non_neg_integer(),
-            children: [ExDatalog.Explain.derivation()]
+            rule_id: non_neg_integer() | nil,
+            children: [ExDatalog.Explain.derivation()],
+            id: {String.t(), tuple()} | nil,
+            cycle: boolean(),
+            missing: boolean(),
+            grounds: [{String.t(), tuple()}]
           }
   end
 
@@ -88,74 +104,77 @@ defmodule ExDatalog.Explain do
   end
 
   def explain(%Knowledge{provenance: provenance}, relation, tuple) do
-    %{fact_origins: origins} = provenance
-    build_tree(relation, tuple, origins, provenance.rules, %{})
-  end
-
-  defp build_tree(relation, tuple, origins, rules, visited) do
     key = {relation, tuple}
 
-    if Map.has_key?(visited, key) do
-      cycle_node(relation, tuple, origins)
-    else
-      build_derivation(relation, tuple, origins, rules, key, visited)
+    case origin(provenance.fact_origins, key) do
+      nil -> {:error, :not_found}
+      :base -> {:ok, :base_fact}
+      [first | _] -> {:ok, derivation_node(first, key, provenance.fact_origins, %{key => true})}
     end
   end
 
-  defp build_derivation(relation, tuple, origins, rules, key, visited) do
-    relation_origins = Map.get(origins, relation, %{})
+  @doc """
+  Returns every derivation of one fact.
 
-    case Map.get(relation_origins, tuple) do
+  A base fact is `[:base_fact]`. A derived fact is one node per firing, in
+  the order the engine recorded them. Below the top level, each body fact
+  is expanded through its first derivation only, so the cost is linear in
+  the size of the tree, not in the number of derivations.
+  """
+  @spec explain_all(Knowledge.t(), String.t(), tuple()) ::
+          {:ok, [derivation()]} | {:error, :no_provenance | :not_found}
+  def explain_all(%Knowledge{provenance: nil}, _relation, _tuple) do
+    {:error, :no_provenance}
+  end
+
+  def explain_all(%Knowledge{provenance: provenance}, relation, tuple) do
+    key = {relation, tuple}
+    origins = provenance.fact_origins
+
+    case origin(origins, key) do
       nil ->
         {:error, :not_found}
 
       :base ->
-        {:ok, :base_fact}
+        {:ok, [:base_fact]}
 
-      rule_id ->
-        expand_rule_derivation(tuple, rule_id, origins, rules, key, visited)
+      derivations when is_list(derivations) ->
+        visited = %{key => true}
+        {:ok, Enum.map(derivations, &derivation_node(&1, key, origins, visited))}
     end
   end
 
-  defp expand_rule_derivation(tuple, rule_id, origins, rules, key, visited) do
-    rule = Map.fetch!(rules, rule_id)
-    visited = Map.put(visited, key, true)
-
-    children =
-      rule.body
-      |> Enum.flat_map(&body_atom_children(&1, origins, rules, visited))
-
-    {:ok, %Node{fact: tuple, rule_id: rule_id, children: children}}
+  defp origin(origins, {relation, tuple}) do
+    origins |> Map.get(relation, %{}) |> Map.get(tuple)
   end
 
-  defp body_atom_children({:positive, %IR.Atom{relation: body_rel}}, origins, rules, visited) do
-    expand_body_relation(body_rel, origins, rules, visited)
+  defp derivation_node(derivation, {_relation, tuple} = key, origins, visited) do
+    %Node{
+      fact: tuple,
+      rule_id: derivation.rule_id,
+      children: Enum.map(derivation.body, &body_child(&1, origins, visited)),
+      grounds: derivation.body,
+      id: key,
+      cycle: false
+    }
   end
 
-  defp body_atom_children({:negative, _}, _origins, _rules, _visited), do: []
-  defp body_atom_children({:constraint, _}, _origins, _rules, _visited), do: []
+  # A body fact is expanded through its first derivation only. `visited`
+  # holds the facts on the path from the root, so a repeat is a cycle.
+  defp body_child({_relation, tuple} = key, origins, visited) do
+    if Map.has_key?(visited, key) do
+      %Node{fact: tuple, rule_id: nil, children: [], id: key, cycle: true}
+    else
+      case origin(origins, key) do
+        :base ->
+          :base_fact
 
-  defp cycle_node(relation, tuple, origins) do
-    rule_id = Map.get(Map.get(origins, relation, %{}), tuple)
-    {:ok, %Node{fact: tuple, rule_id: rule_id, children: []}}
-  end
+        [first | _] ->
+          derivation_node(first, key, origins, Map.put(visited, key, true))
 
-  defp expand_body_relation(body_rel, origins, rules, visited) do
-    body_origins = Map.get(origins, body_rel, %{})
-
-    Enum.map(body_origins, fn {tuple, origin} ->
-      expand_origin(tuple, origin, body_rel, origins, rules, visited)
-    end)
-  end
-
-  defp expand_origin(_tuple, :base, _body_rel, _origins, _rules, _visited) do
-    :base_fact
-  end
-
-  defp expand_origin(tuple, rule_id, body_rel, origins, rules, visited) do
-    case build_tree(body_rel, tuple, origins, rules, visited) do
-      {:ok, tree} -> tree
-      {:error, _} -> %Node{fact: tuple, rule_id: rule_id, children: []}
+        nil ->
+          %Node{fact: tuple, rule_id: nil, children: [], id: key, missing: true}
+      end
     end
   end
 end

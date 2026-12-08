@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Changed (breaking)
+
+- **Provenance keeps every derivation.** With `explain: true`,
+  `provenance.fact_origins` maps a derived tuple to a list of derivations,
+  `%{id: {rule_id, body}, rule_id: rule_id, body: body}`, instead of one rule
+  id where the last writer won. `body` is the grounded positive body atoms of
+  that firing, `{relation, tuple}`, in source order. Base facts stay `:base`.
+  Aggregate facts have an empty body. Derived relations are unchanged.
+- `ExDatalog.Explain.explain/3` follows the first recorded derivation and its
+  stored grounds. A node's children are one entry per grounded positive body
+  atom, not every tuple of the body relation.
+
+### Added
+
+- `ExDatalog.Explain.explain_all/3` — one tree per derivation of a fact.
+- `ExDatalog.Explain.Node` fields `grounds`, `id` (`{relation, tuple}`),
+  `cycle` (a repeated fact, not a proof) and `missing` (no recorded origin).
+  `rule_id` is nil for cycle and missing nodes.
+- `ExDatalog.Engine.Evaluator.eval_rule_derivations/5`.
+
 ## [v0.5.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.5.0) (2026-06-21)
 
 ### Added

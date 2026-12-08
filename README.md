@@ -352,13 +352,24 @@ and reduced GC pressure:
 
 ### Provenance / explain
 
-Track which rule derived each fact:
+Record every derivation of each fact, with the grounded body facts it used:
 
 ```elixir
 {:ok, knowledge} = ExDatalog.materialize(program, explain: true)
-knowledge.provenance.fact_origins
-#=> %{"ancestor" => %{{:alice, :bob} => "rule_0", ...}, ...}
+
+knowledge.provenance.fact_origins["ancestor"][{:alice, :bob}]
+#=> [%{id: {0, [{"parent", {:alice, :bob}}]}, rule_id: 0, body: [{"parent", {:alice, :bob}}]}]
+
+{:ok, tree} = ExDatalog.Explain.explain(knowledge, "ancestor", {:alice, :carol})
+tree.grounds
+#=> [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}]
+
+# Every derivation of a fact, one tree each:
+{:ok, trees} = ExDatalog.Explain.explain_all(knowledge, "ancestor", {:alice, :carol})
 ```
+
+A base fact's origin is `:base`. A fact reached again while its own tree is
+being built appears as a node with `cycle: true`; that node is not a proof.
 
 ### Telemetry
 

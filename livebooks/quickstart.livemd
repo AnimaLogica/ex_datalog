@@ -546,10 +546,10 @@ identical results.
 
 **Provenance tracking** records *how* each derived fact came to be. Without it,
 the knowledge base tells you *what* is true but not *why*. With it, every
-derived fact carries a trace of which rule produced it and which input facts
-fed into that rule — forming a **derivation tree** you can inspect or debug.
-Base facts (the ones you asserted with `add_fact`) are attributed as `:base_fact`,
-while derived facts point to the rule ID that produced them.
+derived fact carries every firing that produced it: the rule and the exact
+input facts (its grounds) that rule used — forming a **derivation tree** you
+can inspect or debug. Base facts (the ones you asserted with `add_fact`) are
+attributed as `:base`, while derived facts hold a list of derivations.
 
 Enable provenance tracking with `explain: true`:
 
@@ -621,7 +621,21 @@ program =
        }
      },
      fact_origins: %{
-       "ancestor" => %{{:alice, :bob} => 0, {:alice, :carol} => 1, {:bob, :carol} => 0},
+       "ancestor" => %{
+         {:alice, :bob} => [
+           %{id: {0, [{"parent", {:alice, :bob}}]}, body: [{"parent", {:alice, :bob}}], rule_id: 0}
+         ],
+         {:alice, :carol} => [
+           %{
+             id: {1, [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}]},
+             body: [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}],
+             rule_id: 1
+           }
+         ],
+         {:bob, :carol} => [
+           %{id: {0, [{"parent", {:bob, :carol}}]}, body: [{"parent", {:bob, :carol}}], rule_id: 0}
+         ]
+       },
        "parent" => %{{:alice, :bob} => :base, {:bob, :carol} => :base}
      }
    }
@@ -637,11 +651,21 @@ ExDatalog.Explain.explain(knowledge, "ancestor", {:alice, :bob})
 <!-- livebook:{"output":true} -->
 
 ```
-{:ok, %ExDatalog.Explain.Node{fact: {:alice, :bob}, rule_id: 0, children: [:base_fact, :base_fact]}}
+{:ok,
+ %ExDatalog.Explain.Node{
+   fact: {:alice, :bob},
+   rule_id: 0,
+   children: [:base_fact],
+   id: {"ancestor", {:alice, :bob}},
+   cycle: false,
+   missing: false,
+   grounds: [{"parent", {:alice, :bob}}]
+ }}
 ```
 
-Returns `:base_fact` — `{:alice, :bob}` was derived directly from the base
-rule `ancestor(X,Y) :- parent(X,Y)`.
+`{:alice, :bob}` was derived directly by the base rule
+`ancestor(X,Y) :- parent(X,Y)` from one ground, `parent(alice, bob)`, which is a
+`:base_fact`.
 
 ### Explain a derived fact
 
@@ -658,16 +682,41 @@ ExDatalog.Explain.explain(knowledge, "ancestor", {:alice, :carol})
    rule_id: 1,
    children: [
      :base_fact,
-     :base_fact,
-     %ExDatalog.Explain.Node{fact: {:alice, :bob}, rule_id: 0, children: [:base_fact, :base_fact]},
-     %ExDatalog.Explain.Node{fact: {:alice, :carol}, rule_id: 1, children: []},
-     %ExDatalog.Explain.Node{fact: {:bob, :carol}, rule_id: 0, children: [:base_fact, :base_fact]}
-   ]
+     %ExDatalog.Explain.Node{
+       fact: {:bob, :carol},
+       rule_id: 0,
+       children: [:base_fact],
+       id: {"ancestor", {:bob, :carol}},
+       cycle: false,
+       missing: false,
+       grounds: [{"parent", {:bob, :carol}}]
+     }
+   ],
+   id: {"ancestor", {:alice, :carol}},
+   cycle: false,
+   missing: false,
+   grounds: [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}]
  }}
 ```
 
-Returns a derivation tree showing which rule produced this fact and which
-sub-facts it depended on.
+Returns a derivation tree: rule 1 fired on `parent(alice, bob)` (a base fact)
+and `ancestor(bob, carol)`, which in turn came from rule 0. Each child lines up
+with one entry in `grounds`.
+
+### Every derivation
+
+A fact can be derived more than once — by different rules, or by the same rule
+from different inputs. `explain/3` returns the first derivation;
+`explain_all/3` returns one tree per derivation:
+
+```elixir
+ExDatalog.Explain.explain_all(knowledge, "ancestor", {:alice, :carol})
+```
+
+Here there is only one, so the result is `{:ok, [tree]}` with the same tree as
+above. In a recursive program, a derivation that leads back to the fact being
+explained shows that repeat as a node with `cycle: true` and no children; such
+a node is not a proof.
 
 ### Without provenance
 

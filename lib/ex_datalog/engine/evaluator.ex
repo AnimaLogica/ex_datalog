@@ -92,6 +92,30 @@ defmodule ExDatalog.Engine.Evaluator do
     end
   end
 
+  @doc """
+  Returns each firing of `rule` in this iteration as `{head_tuple, body}`.
+
+  `body` is the list of grounded positive atoms, `{relation, tuple}`, in
+  source order. Head tuples already present in `full` are included, so a
+  later firing of an existing fact is not discarded. Aggregate rules
+  return an empty body.
+  """
+  @spec eval_rule_derivations(
+          IR.Rule.t(),
+          relation_facts(),
+          relation_facts(),
+          relation_facts(),
+          ExDatalog.Constraint.Context.t()
+        ) ::
+          [{tuple(), [{String.t(), tuple()}]}]
+  def eval_rule_derivations(rule, full, delta, old, ctx \\ %ExDatalog.Constraint.Context{}) do
+    if aggregate_rule?(rule) do
+      rule |> eval_aggregate_rule(full, ctx) |> Enum.map(&{&1, []})
+    else
+      eval_normal_derivations(rule, full, delta, old, ctx)
+    end
+  end
+
   defp eval_normal_rule(rule, full, delta, old, ctx, existing) do
     positive_body = positive_atoms(rule)
     k = length(positive_body)
@@ -260,6 +284,71 @@ defmodule ExDatalog.Engine.Evaluator do
       end)
 
     finish_bindings(bindings, rule, full, ctx)
+  end
+
+  defp eval_normal_derivations(rule, full, delta, old, ctx) do
+    positive_body = positive_atoms(rule)
+    k = length(positive_body)
+
+    bindings =
+      if k == 0 do
+        [%{}]
+        |> join_positive_body(rule.body, full)
+        |> collected_bindings(rule, full, ctx)
+      else
+        0..(k - 1)
+        |> Enum.flat_map(&variant_bindings(rule, positive_body, full, delta, old, &1, ctx))
+      end
+
+    bindings
+    |> Enum.map(&derivation_pair(rule, &1))
+    |> Enum.uniq()
+  end
+
+  defp variant_bindings(rule, positive_body, full, delta, old, delta_pos, ctx) do
+    delta_relation = Enum.at(positive_body, delta_pos).relation
+
+    if MapSet.size(Map.get(delta, delta_relation, MapSet.new())) == 0 do
+      []
+    else
+      bindings =
+        positive_body
+        |> Enum.with_index()
+        |> Enum.reduce([%{}], fn {atom, idx}, acc ->
+          tuples = variant_tuples(atom.relation, idx, delta_pos, full, delta, old)
+          Join.join(acc, atom.terms, tuples)
+        end)
+
+      collected_bindings(bindings, rule, full, ctx)
+    end
+  end
+
+  defp variant_tuples(relation, idx, delta_pos, full, delta, old) do
+    source =
+      cond do
+        idx == delta_pos -> delta
+        idx < delta_pos -> full
+        true -> old
+      end
+
+    MapSet.to_list(Map.get(source, relation, MapSet.new()))
+  end
+
+  defp collected_bindings(bindings, rule, full, ctx) do
+    bindings = apply_constraints(rule.body, bindings, ctx)
+    bindings = apply_callbacks(rule.body, bindings, ctx)
+    apply_negation(rule.body, bindings, full)
+  end
+
+  defp derivation_pair(rule, binding) do
+    head = Join.project(rule.head, binding)
+
+    body =
+      for {:positive, %IR.Atom{} = atom} <- rule.body do
+        {atom.relation, Join.project(atom, binding)}
+      end
+
+    {head, body}
   end
 
   defp eval_variant_if_delta(rule, positive_body, full, delta, old, delta_pos, ctx) do
