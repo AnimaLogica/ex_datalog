@@ -18,8 +18,8 @@ jobs:
     # Pin to the canonical lint version — this is not the build matrix.
     # The matrix for compatibility testing lives in build.yml.
     env:
-      ELIXIR_VERSION: "1.19.5"
-      OTP_VERSION: "28"
+      ELIXIR_VERSION: "1.20.2"
+      OTP_VERSION: "29.0.4"
 
     steps:
       - name: Checkout code
@@ -79,8 +79,8 @@ jobs:
     runs-on: ubuntu-22.04
 
     env:
-      ELIXIR_VERSION: "1.19.5"
-      OTP_VERSION: "28"
+      ELIXIR_VERSION: "1.20.2"
+      OTP_VERSION: "29.0.4"
       MIX_ENV: dev
 
     steps:
