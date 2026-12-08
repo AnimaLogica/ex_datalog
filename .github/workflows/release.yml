@@ -20,8 +20,8 @@ jobs:
 
       - uses: erlef/setup-beam@v1
         with:
-          elixir-version: "1.19.5"
-          otp-version: "28"
+          elixir-version: "1.20.2"
+          otp-version: "29.0.4"
 
       - name: Cache dependencies
         uses: actions/cache@v4
@@ -63,8 +63,8 @@ jobs:
 
       - uses: erlef/setup-beam@v1
         with:
-          elixir-version: "1.19.5"
-          otp-version: "28"
+          elixir-version: "1.20.2"
+          otp-version: "29.0.4"
 
       - name: Cache dependencies
         uses: actions/cache@v4

@@ -17,13 +17,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - elixir: "1.20"
-            otp: "29"
           # Latest stable versions
-          - elixir: "1.19.5"
-            otp: "28.4.1"
+          - elixir: "1.20.2"
+            otp: "29.0.4"
             coverage: true
           # Previous versions for compatibility
+          - elixir: "1.19.5"
+            otp: "28.4.1"
           - elixir: "1.18.4"
             otp: "27.3"
           - elixir: "1.17.3"
