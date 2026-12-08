@@ -27,5 +27,5 @@ ex_datalog-*.tar
 
 /livebook/*.exs
 /livebook/*.md
-/chest/
+/baoulo/
 .tool-versions

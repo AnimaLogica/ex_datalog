@@ -10,7 +10,7 @@ compiled to an engine-neutral IR, and evaluated by a pluggable backend.
 [![Hex.pm](https://img.shields.io/hexpm/dt/ex_datalog.svg)](https://hex.pm/packages/ex_datalog)
 [![Hex.pm](https://img.shields.io/hexpm/l/ex_datalog.svg)](https://hex.pm/packages/ex_datalog)
 [![HexDocs.pm](https://img.shields.io/badge/hex-docs-lightgreen.svg)](https://hexdocs.pm/ex_datalog)
-[![Coverage Status](https://coveralls.io/repos/github/thanos/ex_datalog/badge.svg?branch=main)](https://coveralls.io/github/thanos/ex_datalog?branch=main)
+[![Coverage Status](https://coveralls.io/repos/github/AnimaLogica/ex_datalog/badge.svg?branch=main)](https://coveralls.io/github/AnimaLogica/ex_datalog?branch=main)
 
 **New to Datalog?** Read the [What is Datalog?](docs/what-is-datalog.md) guide
 for a comprehensive introduction covering history, concepts, industry use cases,

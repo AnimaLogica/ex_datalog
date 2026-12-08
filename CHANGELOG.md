@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## v0.5.0 (2026-06-21)
+## [v0.5.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.5.0) (2026-06-21)
 
 ### Added
 
@@ -63,7 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - All v0.4.1 tests continue to pass. Suite: 871 tests, 10 properties,
   152 doctests, ~93% coverage.
 
-## v0.4.1 (2026-06-21)
+## [v0.4.1](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.4.1) (2026-06-21)
 
 ### Fixed
 
@@ -86,7 +86,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - All DSL error messages now go through `ExDatalog.DSL.CompileError` for uniform catch/rescue
 - `ExDatalog.UnsupportedFeature` struct retained for future use but no longer produced at runtime
 
-## v0.4.0 (2026-06-20)
+## [v0.4.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.4.0) (2026-06-20)
 
 ### Added
 - `ExDatalog.Schema` — Ecto-inspired DSL macro module for defining Datalog programs
@@ -112,7 +112,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Aggregate syntax is not yet supported — using `agg(...)` raises `ExDatalog.DSL.CompileError` at compile time
 - All 718 existing tests continue to pass (now 786 total)
 
-## [0.3.0] - 2025-06-19
+## [0.3.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.3.0) - 2025-06-19
 
 ### Added
 
@@ -140,7 +140,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Livebook examples (`quickstart.livemd`, `examples.livemd`, `examples.exs`) converted
   to tuple shorthand notation. README quickstart updated accordingly.
 
-## [0.2.0] - 2025-05-15
+## [0.2.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.2.0) - 2025-05-15
 
 ### Added
 
@@ -204,7 +204,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Constraint.valid_right?(:member, ...)` now requires `{:const, list}` — prevents silent runtime filter
 - Capabilities doctest for `from_backend/1` now uses valid Elixir instead of `...` ellipsis
 
-## [0.1.0] - 2025-04-18
+## [0.1.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.1.0) - 2025-04-18
 
 ### Added
 
@@ -273,5 +273,3 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Validator.validate/1` returns the original program struct unchanged, fixing two invariants: `validate/1` is now idempotent, and `validate → add_rule → validate` no longer produces interleaved rule order
 - `Engine.Evaluator.eval_rule_iteration/4` deduplicates k=0 fact rule results against existing tuples (was returning unfiltered results)
 - `Engine.Naive.derive/5` computes derivation and origins in a single pass, eliminating 2x evaluation overhead when `explain: true`
-
-[0.1.0]: https://github.com/anomalyco/ex_datalog/releases/tag/v0.1.0

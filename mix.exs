@@ -2,7 +2,7 @@ defmodule ExDatalog.MixProject do
   use Mix.Project
 
   @version "0.5.0"
-  @source_url "https://github.com/thanos/ex_datalog"
+  @source_url "https://github.com/AnimaLogica/ex_datalog"
 
   def project do
     [
