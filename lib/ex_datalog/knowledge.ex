@@ -39,7 +39,19 @@ defmodule ExDatalog.Knowledge do
   """
 
   @type provenance :: %{
-          fact_origins: %{String.t() => %{tuple() => non_neg_integer() | :base}},
+          fact_origins: %{
+            String.t() => %{
+              tuple() =>
+                :base
+                | [
+                    %{
+                      id: {non_neg_integer(), [{String.t(), tuple()}]},
+                      rule_id: non_neg_integer(),
+                      body: [{String.t(), tuple()}]
+                    }
+                  ]
+            }
+          },
           rules: %{non_neg_integer() => ExDatalog.IR.Rule.t()}
         }
 

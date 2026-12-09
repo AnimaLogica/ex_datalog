@@ -255,7 +255,7 @@ defmodule ExDatalog.Engine.Naive do
         rules_map = Map.new(ir.rules, fn r -> {r.id, r} end)
 
         %{
-          fact_origins: origins,
+          fact_origins: finalize_origins(origins),
           rules: rules_map
         }
       else
@@ -481,16 +481,16 @@ defmodule ExDatalog.Engine.Naive do
 
     new_tuples = filter_new(derived_all, ctx.full)
 
-    if all_mapsets_empty?(new_tuples) do
-      ctx
-    else
-      origins =
-        if track_origins do
-          merge_origins(ctx.origins, derived_origins)
-        else
-          ctx.origins
-        end
+    origins =
+      if track_origins do
+        merge_origins(ctx.origins, derived_origins)
+      else
+        ctx.origins
+      end
 
+    if all_mapsets_empty?(new_tuples) do
+      %{ctx | origins: origins}
+    else
       state = insert_new(ctx.state, new_tuples, ctx.storage_mod)
       old = ctx.full
       full = merge_new(ctx.full, new_tuples)
@@ -512,7 +512,17 @@ defmodule ExDatalog.Engine.Naive do
     {derived, origins} =
       Enum.reduce(rules, {%{}, %{}}, fn rule, {derived_acc, origins_acc} ->
         head_rel = rule.head.relation
-        tuples = Evaluator.eval_rule_iteration(rule, full, delta, old, constraint_ctx)
+
+        # With origins tracked, each rule is evaluated once: the derivation
+        # pairs carry the head tuples too. Heads already in `full` are
+        # dropped later by `filter_new/2`.
+        {tuples, origins_acc} =
+          if track_origins do
+            pairs = Evaluator.eval_rule_derivations(rule, full, delta, old, constraint_ctx)
+            {Enum.map(pairs, &elem(&1, 0)), track_pairs(origins_acc, head_rel, pairs, rule.id)}
+          else
+            {Evaluator.eval_rule_iteration(rule, full, delta, old, constraint_ctx), origins_acc}
+          end
 
         new_derived =
           Map.update(
@@ -522,34 +532,59 @@ defmodule ExDatalog.Engine.Naive do
             &MapSet.union(&1, MapSet.new(tuples))
           )
 
-        new_origins = maybe_track_origins(origins_acc, head_rel, tuples, rule.id, track_origins)
-
-        {new_derived, new_origins}
+        {new_derived, origins_acc}
       end)
 
     {derived, if(track_origins, do: origins, else: nil)}
   end
 
-  defp maybe_track_origins(origins_acc, head_rel, tuples, rule_id, true) do
-    rule_origins = Map.new(tuples, fn tuple -> {tuple, rule_id} end)
+  # While evaluating, a derived fact's origin is `{seen_ids, derivations}`:
+  # `seen_ids` is a MapSet of `{rule_id, body}` and `derivations` is in
+  # reverse order. `finalize_origins/1` turns it into the public list.
+  defp track_pairs(origins_acc, head_rel, pairs, rule_id) do
+    Enum.reduce(pairs, origins_acc, fn {tuple, body}, acc ->
+      derivation = %{id: {rule_id, body}, rule_id: rule_id, body: body}
+      single = {MapSet.new([derivation.id]), [derivation]}
 
-    Map.update(
-      origins_acc,
-      head_rel,
-      rule_origins,
-      &Map.merge(&1, rule_origins)
-    )
+      Map.update(acc, head_rel, %{tuple => single}, fn rel_map ->
+        Map.update(rel_map, tuple, single, &add_derivation(&1, derivation))
+      end)
+    end)
   end
 
-  defp maybe_track_origins(origins_acc, _head_rel, _tuples, _rule_id, false) do
-    origins_acc
+  defp add_derivation({seen, list} = origin, derivation) do
+    if MapSet.member?(seen, derivation.id) do
+      origin
+    else
+      {MapSet.put(seen, derivation.id), [derivation | list]}
+    end
   end
 
   defp merge_origins(existing, new) do
     Map.merge(existing || %{}, new, fn _rel, left, right ->
-      Map.merge(left, right)
+      Map.merge(left, right, fn _tuple, left_origin, right_origin ->
+        merge_origin(left_origin, right_origin)
+      end)
     end)
   end
+
+  defp merge_origin(:base, other), do: other
+  defp merge_origin(other, :base), do: other
+
+  defp merge_origin(left, {_seen, right_list}) do
+    right_list |> Enum.reverse() |> Enum.reduce(left, &add_derivation(&2, &1))
+  end
+
+  defp finalize_origins(nil), do: nil
+
+  defp finalize_origins(origins) do
+    Map.new(origins, fn {rel, rel_map} ->
+      {rel, Map.new(rel_map, fn {tuple, origin} -> {tuple, finalize_origin(origin)} end)}
+    end)
+  end
+
+  defp finalize_origin(:base), do: :base
+  defp finalize_origin({_seen, list}), do: Enum.reverse(list)
 
   defp filter_new(derived, full) do
     Map.new(derived, fn {rel, tuples} ->

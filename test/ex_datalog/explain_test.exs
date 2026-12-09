@@ -153,7 +153,7 @@ defmodule ExDatalog.ExplainTest do
 
       origins = result.provenance.fact_origins
       assert origins["edge"][{:a, :b}] == :base
-      assert origins["path"][{:a, :b}] == 0
+      assert [%{rule_id: 0}] = origins["path"][{:a, :b}]
     end
   end
 end

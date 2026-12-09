@@ -1,7 +1,7 @@
 defmodule ExDatalog.MixProject do
   use Mix.Project
 
-  @version "0.5.0"
+  @version "0.6.0"
   @source_url "https://github.com/AnimaLogica/ex_datalog"
 
   def project do
@@ -140,7 +140,8 @@ defmodule ExDatalog.MixProject do
         {"docs/articles/09_magic_sets_and_demand_driven_evaluation.md",
          filename: "magic-sets-and-demand-driven-evaluation",
          title: "Magic Sets and Demand-Driven Evaluation"},
-        {"docs/migration_v0.5.md", filename: "migration-v0-5", title: "Migration: v0.4 → v0.5"}
+        {"docs/migration_v0.5.md", filename: "migration-v0-5", title: "Migration: v0.4 → v0.5"},
+        {"docs/migration_v0.6.md", filename: "migration-v0-6", title: "Migration: v0.5 → v0.6"}
       ],
       groups_for_modules: [
         "Program Builder": [

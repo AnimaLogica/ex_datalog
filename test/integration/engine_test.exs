@@ -605,7 +605,8 @@ defmodule ExDatalog.IntegrationTest do
 
       assert result.provenance != nil
       assert result.provenance.fact_origins["edge"][{:a, :b}] == :base
-      assert is_integer(result.provenance.fact_origins["path"][{:a, :b}])
+      assert [%{rule_id: rule_id}] = result.provenance.fact_origins["path"][{:a, :b}]
+      assert is_integer(rule_id)
 
       assert {:ok, :base_fact} = Explain.explain(result, "edge", {:a, :b})
 
