@@ -139,4 +139,16 @@ The `query` macro automates this `match → project → sort` pipeline with comp
 
 ## Limitations
 
-The current `query` macro operates on a single relation, matches one pattern, and projects specific columns. It doesn't support joins across relations, aggregates, or negation. These limits exist because queries run against already-materialized knowledge. A future query planner could decompose multi-relation queries into join plans that reuse the evaluation engine's matching infrastructure, but for v0.4.0, `Knowledge.match/3` is the foundation.
+Legacy `query/2` helpers still operate on a single relation, match one pattern, and project specific columns. Parameterized conjunctive queries join, negate, constrain, and bind `param/1`. They lower to a synthetic predicate and run through `ExDatalog.query/4`. Aggregates stay outside a query body; query a materialized aggregate relation instead.
+
+```elixir
+query :descendants, [:who] do
+  find Y
+  where do
+    ancestor(Who, Y)
+    eq(Who, param(:who))
+  end
+end
+
+{:ok, rows} = AncestorRules.query(:descendants, knowledge, %{who: :alice})
+```

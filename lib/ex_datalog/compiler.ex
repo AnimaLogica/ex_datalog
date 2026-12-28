@@ -81,7 +81,8 @@ defmodule ExDatalog.Compiler do
 
     relations = compile_relations(program)
     facts = compile_facts(program)
-    rules = compile_rules(program, rule_strata)
+    {rules, id_map} = compile_rules(program, rule_strata)
+    strata = remap_stratum_rule_ids(strata, id_map)
 
     ir = %IR{
       relations: relations,
@@ -183,24 +184,37 @@ defmodule ExDatalog.Compiler do
       stratum = Map.get(rule_strata, idx, 0)
       {stratum, rule.head.relation, idx}
     end)
-    |> Enum.with_index(fn {rule, orig_idx}, new_idx ->
+    |> Enum.with_index()
+    |> Enum.map_reduce(%{}, fn {{rule, orig_idx}, new_idx}, id_map ->
       stratum = Map.get(rule_strata, orig_idx, 0)
-      compile_rule(rule, new_idx, stratum)
+      {compile_rule(rule, new_idx, stratum), Map.put(id_map, orig_idx, new_idx)}
+    end)
+  end
+
+  defp remap_stratum_rule_ids(strata, id_map) do
+    Enum.map(strata, fn %IR.Stratum{} = stratum ->
+      %IR.Stratum{stratum | rule_ids: Enum.map(stratum.rule_ids, &Map.fetch!(id_map, &1))}
     end)
   end
 
   defp compile_rule(
-         %ExDatalog.Rule{head: head, body: body, constraints: constraints},
+         %ExDatalog.Rule{head: head, body: body, constraints: constraints} = rule,
          id,
          stratum
        ) do
     ir_head = IR.from_atom(head)
 
-    ir_body =
-      Enum.map(body, fn
-        {:positive, %ExDatalog.Atom{} = atom} -> {:positive, IR.from_atom(atom)}
-        {:negative, %ExDatalog.Atom{} = atom} -> {:negative, IR.from_atom(atom)}
-        {:callback, %ExDatalog.Callback{} = cb} -> {:callback, IR.from_callback(cb)}
+    {ir_body, _counter} =
+      Enum.map_reduce(body, 0, fn
+        {:positive, %ExDatalog.Atom{} = atom}, counter ->
+          {ir_atom, counter} = freshen_wildcards(IR.from_atom(atom), counter)
+          {{:positive, ir_atom}, counter}
+
+        {:negative, %ExDatalog.Atom{} = atom}, counter ->
+          {{:negative, IR.from_atom(atom)}, counter}
+
+        {:callback, %ExDatalog.Callback{} = cb}, counter ->
+          {{:callback, IR.from_callback(cb)}, counter}
       end)
 
     ir_constraints = Enum.map(constraints, fn c -> {:constraint, IR.from_constraint(c)} end)
@@ -210,11 +224,22 @@ defmodule ExDatalog.Compiler do
       head: ir_head,
       body: ir_body ++ ir_constraints,
       stratum: stratum,
-      metadata: %{}
+      metadata: %{group_by: rule.group_by}
     }
   end
 
-  defp compile_value(value) when is_integer(value), do: {:int, value}
-  defp compile_value(value) when is_binary(value), do: {:str, value}
-  defp compile_value(value) when is_atom(value), do: {:atom, value}
+  defp compile_value(value), do: ExDatalog.Value.to_ir(value)
+
+  # Wildcards do not bind, so provenance cannot reconstruct a ground body
+  # atom from the binding alone. Give each positive-body wildcard a fresh
+  # internal variable so grounded derivation lists stay complete.
+  defp freshen_wildcards(%IR.Atom{terms: terms} = atom, counter) do
+    {terms, counter} =
+      Enum.map_reduce(terms, counter, fn
+        :wildcard, n -> {{:var, "__wildcard_#{n}"}, n + 1}
+        term, n -> {term, n}
+      end)
+
+    {%IR.Atom{atom | terms: terms}, counter}
+  end
 end

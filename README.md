@@ -36,18 +36,20 @@ It continues to influence modern databases, compilers, static analysis tools, kn
 - **Builder API** for constructing programs (relations, facts, rules, constraints)
 - **Schema DSL** — Ecto-inspired macros for declaring relations, facts, rules, and queries
 - **Constraint types**: comparisons, arithmetic, type predicates, string predicates, membership
-- **Aggregates**: `count`, `sum`, `min`, `max` with grouping and stratification
+- **Aggregates**: `count`, `sum`, `min`, `max`, `avg`, `count_distinct`, with optional `group_by`
+- **Decimal terms** with exact identity and arithmetic
+- **Parameterized conjunctive queries** via `ExDatalog.query/4`
 - **BEAM callback predicates**: call deterministic Elixir functions from rules (timeout-isolated)
 - **Negation** with stratified evaluation
 - **Recursive rules** with semi-naive fixpoint evaluation
 - **Query planner** (`ExDatalog.Planner`) with `explain_plan/1,2`
 - **Magic sets** (experimental): demand-driven evaluation via `strategy: :magic_sets`
-- **Post-materialization queries** (`query` macro with `find`/`where`)
+- **Post-materialization queries** (`query` macro with `find`/`where`, including joins and `param/1`)
 - **Pluggable storage backends**: `Storage.Map` (default, on-heap) and `Storage.ETS` (off-heap, concurrent reads)
 - **Provenance / derivation explain** (`explain: true`)
 - **Telemetry** integration (`:telemetry` events for query/planner lifecycle)
 - **Deterministic**: same program + same facts = same result regardless of backend
-- 881 tests, 0 failures, credo clean
+- 1,103 tests, 0 failures, credo clean
 
 ## Installation
 
@@ -56,7 +58,7 @@ Add `ex_datalog` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_datalog, "~> 0.6.0"}
+    {:ex_datalog, "~> 0.7.0"}
   ]
 end
 ```
@@ -235,7 +237,7 @@ Program.add_rule(program, {"hello_word", [:X]},
 
 ### Aggregates
 
-Group and reduce bindings with `count`, `sum`, `min`, `max`:
+Group and reduce bindings with `count`, `sum`, `min`, `max`, `avg`, and `count_distinct`:
 
 ```elixir
 defmodule DeptStats do
@@ -451,7 +453,7 @@ reference.
 | Type predicate | `type_integer`, `type_binary`, `type_atom` | No (filter) |
 | String predicate | `starts_with`, `contains` | No (filter) |
 | Membership | `member` | No (filter) |
-| Aggregate | `count`, `sum`, `min`, `max` | Yes (group-and-reduce) |
+| Aggregate | `count`, `sum`, `min`, `max`, `avg`, `count_distinct` | Yes (group-and-reduce) |
 
 ## Documentation
 
@@ -461,9 +463,11 @@ reference.
 - [Migration: Builder API → DSL](docs/migration_dsl.md) — migrate existing builder-API code to the Schema DSL
 - [Migration: v0.4 → v0.5](docs/migration_v0.5.md) — aggregates, callbacks, magic sets, and planner changes
 - [Migration: v0.5 → v0.6](docs/migration_v0.6.md) — provenance keeps every derivation, with grounded bodies
+- [Migration: v0.6 → v0.7](docs/migration_v0.7.md) — fail-closed evaluation, types, Decimal, aggregates, and queries
 - [DSL Articles](docs/articles/01_why_datalog_on_the_beam.md) — why Datalog on the BEAM, building the DSL, rules as macros, queries, negation, planning, aggregates, callbacks, magic sets
 - [Quickstart Tutorial](livebooks/quickstart.livemd) — interactive Livebook walkthrough
 - [DSL Tutorial](livebooks/ex_datalog_dsl.livemd) — interactive DSL walkthrough
+- [Positions and P&L](livebooks/positions_pnl.livemd) — FIFO positions, Decimal P&L, and parameterized queries
 - [Examples](livebooks/examples.livemd) — 10 realistic use cases (RBAC, supply chain, fraud detection, and more)
 - [API reference](https://hexdocs.pm/ex_datalog) — full module and function documentation
 
@@ -536,6 +540,7 @@ The following references are highly recommended for understanding both the theor
 | v0.4.1 | DSL review fixes: correct uppercase-variable docs, clean aggregate error, query/find validation, unified `DSL.CompileError`, 792 tests |
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
 | v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
+| v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, P&L Livebook; 1,103 tests |
 | v1.0.0 | Stable public API, hardened production semantics |
 
 ## License

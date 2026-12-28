@@ -23,6 +23,7 @@ defmodule ExDatalog.Engine.Join do
   """
 
   alias ExDatalog.Engine.Binding
+  alias ExDatalog.Engine.Deadline
   alias ExDatalog.IR
 
   @type binding :: Binding.t()
@@ -81,11 +82,12 @@ defmodule ExDatalog.Engine.Join do
     value = elem(tuple, idx)
 
     case Map.fetch(binding, name) do
-      {:ok, existing} when existing == value ->
-        match_at(rest, tuple, idx + 1, binding)
-
-      {:ok, _different} ->
-        :no_match
+      {:ok, existing} ->
+        if ExDatalog.Value.equal?(existing, value) do
+          match_at(rest, tuple, idx + 1, binding)
+        else
+          :no_match
+        end
 
       :error ->
         match_at(rest, tuple, idx + 1, Map.put(binding, name, value))
@@ -96,7 +98,7 @@ defmodule ExDatalog.Engine.Join do
     value = elem(tuple, idx)
     expected = Binding.ir_value_to_native(ir_value)
 
-    if value == expected do
+    if ExDatalog.Value.equal?(value, expected) do
       match_at(rest, tuple, idx + 1, binding)
     else
       :no_match
@@ -133,11 +135,24 @@ defmodule ExDatalog.Engine.Join do
   """
   @spec join([binding()], [ir_term()], [tuple()]) :: [binding()]
   def join(bindings, terms, tuples) do
-    for binding <- bindings,
-        tuple <- tuples,
-        {:ok, extended} <- [match_tuple(terms, tuple, binding)] do
-      extended
-    end
+    Enum.reduce(bindings, [], fn binding, acc ->
+      Deadline.check!()
+      matched = match_tuples(tuples, terms, binding)
+
+      Enum.reverse(matched) ++ acc
+    end)
+    |> Enum.reverse()
+  end
+
+  defp match_tuples(tuples, terms, binding) do
+    tuples
+    |> Enum.reduce([], fn tuple, inner ->
+      case match_tuple(terms, tuple, binding) do
+        {:ok, extended} -> [extended | inner]
+        :no_match -> inner
+      end
+    end)
+    |> Enum.reverse()
   end
 
   @doc false

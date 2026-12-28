@@ -42,7 +42,7 @@ if System.monotonic_time(:millisecond) > ctx.deadline do
   %{ctx | termination: :timeout}
 ```
 
-The termination status (`:fixpoint`, `:iteration_limit`, or `:timeout`) is returned in the `Knowledge` struct's `stats` field, giving callers a clear signal about whether the result is complete.
+A completed fixpoint returns `{:ok, knowledge}` with `stats.termination == :fixpoint`. A timeout or iteration limit fails closed and returns `{:error, error}` unless `on_incomplete: :partial` is set.
 
 ## Hot Code Reloading and Knowledge Evolution
 

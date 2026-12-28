@@ -537,8 +537,8 @@ defmodule ExDatalog.IntegrationTest do
       assert knowledge.stats.termination == :fixpoint
     end
 
-    test "max_iterations hit returns :iteration_limit termination with partial results" do
-      {:ok, knowledge} =
+    test "max_iterations hit fails closed unless partial results are requested" do
+      program =
         Program.new()
         |> Program.add_relation("parent", [:atom, :atom])
         |> Program.add_relation("ancestor", [:atom, :atom])
@@ -560,9 +560,15 @@ defmodule ExDatalog.IntegrationTest do
             ]
           )
         )
-        |> ExDatalog.materialize(max_iterations: 1)
+
+      assert {:error, %ExDatalog.EvaluationError{reason: :iteration_limit}} =
+               ExDatalog.materialize(program, max_iterations: 1)
+
+      assert {:partial, knowledge, %ExDatalog.EvaluationError{reason: :iteration_limit}} =
+               ExDatalog.materialize(program, max_iterations: 1, on_incomplete: :partial)
 
       assert knowledge.stats.termination == :iteration_limit
+      assert knowledge.stats.completeness == :partial
       parent = ExDatalog.Knowledge.get(knowledge, "parent")
       assert MapSet.size(parent) == 3
       ancestor = ExDatalog.Knowledge.get(knowledge, "ancestor")

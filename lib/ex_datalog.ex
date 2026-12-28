@@ -67,11 +67,10 @@ defmodule ExDatalog do
      (default: `nil`). See `materialize/2` for details.
    - `explain` — enable provenance tracking (default: `false`)
 
-  If `max_iterations` or `timeout_ms` is hit, the returned `Knowledge.t()`
-  will have `stats.termination` set to `:iteration_limit` or `:timeout`
-  respectively. A successful fixpoint has `stats.termination == :fixpoint`.
-  Callers **must** check this field to distinguish complete from truncated
-  results.
+  If `max_iterations` or `timeout_ms` is hit, materialization fails closed
+  and returns `{:error, error}`. Pass `on_incomplete: :partial` to receive
+  `{:partial, knowledge, error}` instead. A successful fixpoint returns
+  `{:ok, knowledge}` with `stats.termination == :fixpoint`.
   """
 
   alias ExDatalog.{Program, Validator}
@@ -165,22 +164,27 @@ defmodule ExDatalog do
   @doc """
   Evaluates a compiled IR program against a backend engine.
 
-  Returns `{:ok, ExDatalog.Knowledge.t()}` or `{:error, reason}`.
+  Returns `{:ok, ExDatalog.Knowledge.t()}` when evaluation reaches a
+  fixpoint, `{:partial, knowledge, error}` when `on_incomplete: :partial`
+  is set and evaluation stops early, or `{:error, reason}` otherwise.
 
   ## Options
 
   - `:engine` — backend module (default: `ExDatalog.Engine.Naive`)
   - `:storage` — storage module (default: `ExDatalog.Storage.Map`)
   - `:max_iterations` — fixpoint iteration limit (default: 10_000)
-  - `:timeout_ms` — wall-clock timeout in ms (default: 30_000)
-
-  Check `knowledge.stats.termination` for `:fixpoint`, `:iteration_limit`,
-  or `:timeout` to determine whether evaluation completed.
+  - `:timeout_ms` — wall-clock timeout in ms for the whole evaluation
+    (default: 30_000)
+  - `:on_incomplete` — `:error` (default) or `:partial`
+  - `:callback_error` — `:error` (default) or `:filter`
   """
-  @spec evaluate(ExDatalog.IR.t(), keyword()) :: {:ok, ExDatalog.Knowledge.t()} | {:error, term()}
+  @spec evaluate(ExDatalog.IR.t(), keyword()) ::
+          {:ok, ExDatalog.Knowledge.t()}
+          | {:partial, ExDatalog.Knowledge.t(), ExDatalog.EvaluationError.t()}
+          | {:error, term()}
   def evaluate(%ExDatalog.IR{} = ir, opts \\ []) do
     engine = Keyword.get(opts, :engine, ExDatalog.Engine.Naive)
-    engine.evaluate(ir, opts)
+    engine.evaluate(ir, Keyword.delete(opts, :engine))
   end
 
   @doc """
@@ -188,16 +192,15 @@ defmodule ExDatalog do
 
   Equivalent to `validate/1` → `compile/1` → `evaluate/2`.
 
-  Returns `{:ok, ExDatalog.Knowledge.t()}` or `{:error, reason}`.
+  Returns `{:ok, ExDatalog.Knowledge.t()}`, `{:partial, knowledge, error}`,
+  or `{:error, reason}`.
 
   ## Aggregate input types
 
-  Aggregates (`sum`, `min`, `max`) are integer-only. If an aggregate's input
-  resolves to a non-integer value at reduction time, evaluation **raises**
-  `ArgumentError` rather than returning `{:error, reason}`. A non-integer
-  aggregate input is treated as a data-modeling error and surfaces loudly. If
-  the input domain is untrusted, constrain it with a type predicate (for example
-  `is_integer/1`) earlier in the rule body, or wrap the call in a `try`.
+  `count` and `count_distinct` accept any supported ground value. `sum`,
+  `min`, `max`, and `avg` accept integers or Decimals of one numeric domain.
+  Mixed integer and Decimal inputs are rejected. `avg` returns a Decimal.
+  A rule may compute several aggregates. See `docs/constraints.md`.
 
   ## Options
 
@@ -222,29 +225,166 @@ defmodule ExDatalog do
 
   """
   @spec materialize(Program.t(), keyword()) ::
-          {:ok, ExDatalog.Knowledge.t()} | {:error, [Validator.Error.t()] | term()}
+          {:ok, ExDatalog.Knowledge.t()}
+          | {:partial, ExDatalog.Knowledge.t(), ExDatalog.EvaluationError.t()}
+          | {:error, [Validator.Error.t()] | term()}
   def materialize(program, opts \\ [])
 
   def materialize(%Program{} = program, opts) do
     goal = Keyword.get(opts, :goal, nil)
 
     with {:ok, validated} <- validate(program),
-         {:ok, ir} <- ExDatalog.Compiler.compile(validated),
-         {:ok, knowledge} <- evaluate(ir, opts) do
-      {:ok, apply_goal(knowledge, goal)}
+         {:ok, ir} <- ExDatalog.Compiler.compile(validated) do
+      case evaluate(ir, opts) do
+        {:ok, knowledge} -> {:ok, apply_goal(knowledge, goal)}
+        {:partial, knowledge, reason} -> {:partial, apply_goal(knowledge, goal), reason}
+        {:error, _} = error -> error
+      end
     end
   end
 
   def materialize({:error, _} = error, _opts), do: error
 
-  defp apply_goal(knowledge, nil), do: knowledge
+  @doc """
+  Runs a parameterized conjunctive query.
+
+  `source` is a `Program` or a complete `Knowledge` snapshot. Returns
+  `{:ok, MapSet.t()}` or `{:error, error}`. Results are an unordered set.
+  """
+  @spec query(Program.t() | ExDatalog.Knowledge.t(), ExDatalog.Query.t(), map(), keyword()) ::
+          {:ok, MapSet.t()} | {:error, term()}
+  def query(source, %ExDatalog.Query{} = query, params, opts \\ []) when is_map(params) do
+    start = System.monotonic_time()
+    :telemetry.execute([:ex_datalog, :query, :start], %{count: 1}, %{arity: length(query.find)})
+
+    result =
+      with {:ok, rule, _find} <- ExDatalog.Query.bind(query, params),
+           {:ok, program} <- query_program(source, query, rule),
+           {:ok, knowledge} <- materialize(program, opts) do
+        {:ok, ExDatalog.Knowledge.get(knowledge, ExDatalog.Query.synthetic_relation())}
+      end
+
+    duration = System.monotonic_time() - start
+
+    case result do
+      {:ok, rows} ->
+        :telemetry.execute(
+          [:ex_datalog, :query, :stop],
+          %{duration: duration, count: MapSet.size(rows)},
+          %{arity: length(query.find)}
+        )
+
+      {:error, error} ->
+        :telemetry.execute(
+          [:ex_datalog, :query, :exception],
+          %{duration: duration},
+          %{arity: length(query.find), reason: error_reason(error)}
+        )
+    end
+
+    result
+  end
+
+  defp error_reason(%ExDatalog.EvaluationError{reason: reason}), do: reason
+  defp error_reason(_), do: :error
+
+  defp query_program(%Program{} = program, query, rule) do
+    needed = query_relations(query)
+
+    if Enum.any?(needed, &String.starts_with?(&1, "__")) do
+      {:error, %ExDatalog.EvaluationError{reason: :invalid_option, detail: :reserved_relation}}
+    else
+      types = List.duplicate(:any, length(query.find))
+
+      program =
+        program
+        |> Program.add_internal_relation(ExDatalog.Query.synthetic_relation(), types)
+        |> Program.add_rule(rule)
+
+      case program do
+        {:error, _} = err -> err
+        prog -> {:ok, prog}
+      end
+    end
+  end
+
+  defp query_program(%ExDatalog.Knowledge{} = knowledge, query, rule) do
+    cond do
+      knowledge.stats[:completeness] == :partial or knowledge.stats.termination != :fixpoint ->
+        {:error,
+         %ExDatalog.EvaluationError{reason: :invalid_option, detail: :incomplete_snapshot}}
+
+      goal_scoped_incomplete?(knowledge, query_relations(query)) ->
+        {:error,
+         %ExDatalog.EvaluationError{reason: :invalid_option, detail: :goal_scoped_snapshot}}
+
+      true ->
+        schemas = knowledge.schemas || %{}
+
+        program =
+          Enum.reduce(query_relations(query), Program.new(), fn rel, acc ->
+            schema =
+              Map.get(schemas, rel, %{types: List.duplicate(:any, relation_arity(knowledge, rel))})
+
+            Program.add_relation(acc, rel, schema.types)
+          end)
+
+        program = load_snapshot_facts(program, knowledge, query_relations(query))
+
+        query_program(program, query, rule)
+    end
+  end
+
+  defp load_snapshot_facts(program, knowledge, relations) do
+    Enum.reduce(relations, program, fn rel, acc ->
+      knowledge
+      |> ExDatalog.Knowledge.get(rel)
+      |> Enum.reduce(acc, &Program.add_fact(&2, rel, Tuple.to_list(&1)))
+    end)
+  end
+
+  defp goal_scoped_incomplete?(knowledge, relations) do
+    case knowledge.stats[:scope] do
+      {:goal, goal_rel} -> goal_rel in relations
+      _ -> false
+    end
+  end
+
+  defp relation_arity(knowledge, rel) do
+    case knowledge |> ExDatalog.Knowledge.get(rel) |> MapSet.to_list() do
+      [tuple | _] -> tuple_size(tuple)
+      [] -> 1
+    end
+  end
+
+  defp query_relations(%ExDatalog.Query{body: body}) do
+    body
+    |> Enum.flat_map(fn
+      {:positive, %{relation: rel}} -> [rel]
+      {:negative, %{relation: rel}} -> [rel]
+      _ -> []
+    end)
+    |> Enum.uniq()
+  end
+
+  defp apply_goal(knowledge, nil) do
+    put_scope(knowledge, :global, nil)
+  end
 
   defp apply_goal(knowledge, {relation, pattern}) do
     matched = ExDatalog.Knowledge.match(knowledge, relation, pattern)
 
-    %{
-      knowledge
-      | relations: Map.put(knowledge.relations, relation, matched)
-    }
+    knowledge
+    |> Map.put(:relations, Map.put(knowledge.relations, relation, matched))
+    |> put_scope({:goal, relation}, {relation, pattern})
+  end
+
+  defp put_scope(knowledge, scope, goal) do
+    stats =
+      knowledge.stats
+      |> Map.put(:scope, scope)
+      |> Map.put(:goal, goal)
+
+    %{knowledge | stats: stats}
   end
 end

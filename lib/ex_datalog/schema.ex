@@ -74,7 +74,7 @@ defmodule ExDatalog.Schema do
         field :child, :atom
       end
 
-  Supported field types: `:atom`, `:integer`, `:string`, `:any`. A relation
+  Supported field types: `:atom`, `:integer`, `:string`, `:decimal`, `:any`. A relation
   must declare at least one field; zero-arity relations are not supported and
   raise `ExDatalog.DSL.CompileError` at compile time.
 
@@ -127,12 +127,21 @@ defmodule ExDatalog.Schema do
         where ancestor(X, Y)
       end
 
-  Queries operate on materialized knowledge and use `Knowledge.match/3`
-  internally.
+  Legacy single-relation queries operate on materialized knowledge and use
+  `Knowledge.match/3` internally. Parameterized conjunctive queries join,
+  negate, and bind `param/1`, then run through `ExDatalog.query/4`:
+
+      query :descendants, [:who] do
+        find Y
+        where do
+          ancestor(Who, Y)
+          eq(Who, param(:who))
+        end
+      end
 
   ## Aggregate Syntax
 
-  Aggregates (`count`, `sum`, `min`, `max`) are used in rule bodies as
+  Aggregates (`count`, `sum`, `min`, `max`, `avg`, `count_distinct`) are used in rule bodies as
   named predicates. The result variable must appear in the rule head:
 
       rule dept_count(D, N) do
@@ -140,8 +149,10 @@ defmodule ExDatalog.Schema do
         count(E, N)
       end
 
-  Aggregate inputs are integer-only. A rule may contain at most one
-  aggregate, and aggregates may not appear in recursive rules.
+  A rule may compute several aggregates. `sum`, `min`, `max`, and `avg`
+  accept integers or Decimals of one numeric domain. Aggregates may not
+  appear in recursive rules. Optional `group_by` must name the same
+  variables as the non-aggregate head columns.
 
   ## BEAM Callback Predicates
 
@@ -170,7 +181,11 @@ defmodule ExDatalog.Schema do
   """
 
   defmodule Field do
-    @moduledoc false
+    @moduledoc """
+    One declared column of a schema relation.
+
+    `name` is the field atom from the DSL. `type` is the declared column type.
+    """
     @enforce_keys [:name, :type]
     defstruct [:name, :type]
 
@@ -178,7 +193,11 @@ defmodule ExDatalog.Schema do
   end
 
   defmodule RelationMeta do
-    @moduledoc false
+    @moduledoc """
+    Metadata for a relation declared with the `relation/2` macro.
+
+    `name` is the relation atom. `fields` lists the declared columns in order.
+    """
     @enforce_keys [:name, :fields]
     defstruct [:name, :fields]
 
@@ -186,15 +205,25 @@ defmodule ExDatalog.Schema do
   end
 
   defmodule QueryMeta do
-    @moduledoc false
-    @enforce_keys [:name, :relation, :pattern, :find_vars]
-    defstruct [:name, :relation, :pattern, :find_vars]
+    @moduledoc """
+    Metadata for a query declared with the `query/2` macro.
+
+    `name` is the query atom. `relation` is the queried relation name for a
+    legacy single-relation query. `pattern` is the match pattern, using `:_`
+    for a free position. `find_vars` lists the projected variable names.
+    Parameterized conjunctive queries also store `params` and the explicit
+    `query` value.
+    """
+    @enforce_keys [:name, :find_vars]
+    defstruct [:name, :relation, :pattern, :find_vars, :query, params: []]
 
     @type t :: %__MODULE__{
             name: atom(),
-            relation: String.t(),
-            pattern: [term()],
-            find_vars: [String.t()]
+            relation: String.t() | nil,
+            pattern: [term()] | nil,
+            find_vars: [String.t()],
+            query: ExDatalog.Query.t() | nil,
+            params: [{String.t(), ExDatalog.Value.type_name()}]
           }
   end
 
@@ -202,7 +231,17 @@ defmodule ExDatalog.Schema do
   defmacro __using__(_opts) do
     quote do
       import ExDatalog.Schema,
-        only: [relation: 2, fact: 1, facts: 2, rule: 2, query: 2, wildcard: 0, predicate: 5]
+        only: [
+          relation: 2,
+          fact: 1,
+          facts: 2,
+          rule: 2,
+          query: 2,
+          query: 3,
+          param: 1,
+          wildcard: 0,
+          predicate: 5
+        ]
 
       Module.register_attribute(__MODULE__, :ex_datalog_relations, accumulate: true)
       Module.register_attribute(__MODULE__, :ex_datalog_facts, accumulate: true)
@@ -232,12 +271,7 @@ defmodule ExDatalog.Schema do
       end
     end)
 
-    Enum.each(queries, fn q ->
-      unless MapSet.member?(relation_names, q.relation) do
-        raise ExDatalog.DSL.CompileError,
-          message: "query #{q.name}: relation #{inspect(q.relation)} is not declared"
-      end
-    end)
+    Enum.each(queries, &validate_query_relations!(&1, relation_names))
 
     relation_funs =
       Enum.map(relations, fn rel ->
@@ -309,7 +343,10 @@ defmodule ExDatalog.Schema do
       Materializes this schema's program. Accepts the same options as
       `ExDatalog.materialize/2`.
       """
-      @spec materialize(keyword()) :: {:ok, ExDatalog.Knowledge.t()} | {:error, term()}
+      @spec materialize(keyword()) ::
+              {:ok, ExDatalog.Knowledge.t()}
+              | {:partial, ExDatalog.Knowledge.t(), ExDatalog.EvaluationError.t()}
+              | {:error, term()}
       def materialize(opts \\ []) do
         ExDatalog.materialize(program(), opts)
       end
@@ -332,7 +369,24 @@ defmodule ExDatalog.Schema do
       def query(name, knowledge) do
         ExDatalog.Schema.__execute_query__(name, knowledge, unquote(Macro.escape(queries)))
       end
+
+      @spec query(atom(), ExDatalog.Program.t() | ExDatalog.Knowledge.t(), map()) ::
+              {:ok, MapSet.t()} | {:error, term()}
+      def query(name, source, params) do
+        ExDatalog.Schema.__query_params__(Map.fetch!(queries(), name), source, params)
+      end
     end
+  end
+
+  defp validate_query_relations!(q, relation_names) do
+    needed = if q.query, do: query_relations(q.query), else: [q.relation]
+
+    Enum.each(needed, fn rel ->
+      unless MapSet.member?(relation_names, rel) do
+        raise ExDatalog.DSL.CompileError,
+          message: "query #{q.name}: relation #{inspect(rel)} is not declared"
+      end
+    end)
   end
 
   @doc false
@@ -343,7 +397,14 @@ defmodule ExDatalog.Schema do
     program =
       Enum.reduce(relations, program, fn rel_meta, acc ->
         types = Enum.map(rel_meta.fields, & &1.type)
-        ExDatalog.Program.add_relation(acc, Atom.to_string(rel_meta.name), types)
+
+        case ExDatalog.Program.add_relation(acc, Atom.to_string(rel_meta.name), types) do
+          {:error, msg} ->
+            raise ExDatalog.DSL.CompileError, message: "relation #{rel_meta.name}: #{msg}"
+
+          prog ->
+            prog
+        end
       end)
 
     program =
@@ -362,7 +423,7 @@ defmodule ExDatalog.Schema do
 
     program =
       Enum.reduce(rules, program, fn rule_data, acc ->
-        {{head_rel, head_terms}, body_literals, constraints} = rule_data
+        {{head_rel, head_terms}, body_literals, constraints, group_by} = rule_data
 
         head_atom = %ExDatalog.Atom{
           relation: head_rel,
@@ -379,7 +440,7 @@ defmodule ExDatalog.Schema do
                %ExDatalog.Atom{atom | terms: Enum.map(atom.terms, &term_from_parsed/1)}}
           end)
 
-        rule = ExDatalog.Rule.new(head_atom, body, constraints)
+        rule = %{ExDatalog.Rule.new(head_atom, body, constraints) | group_by: group_by}
 
         case ExDatalog.Program.add_rule(acc, rule) do
           {:error, msg} ->
@@ -396,7 +457,7 @@ defmodule ExDatalog.Schema do
   end
 
   defp validate_rules!(rules) do
-    Enum.each(rules, fn {{head_rel, head_terms}, body_literals, constraints} ->
+    Enum.each(rules, fn {{head_rel, head_terms}, body_literals, constraints, _group_by} ->
       head_vars =
         head_terms |> Enum.filter(&match?({:var, _}, &1)) |> Enum.map(fn {:var, n} -> n end)
 
@@ -437,6 +498,10 @@ defmodule ExDatalog.Schema do
   defp term_from_parsed({:const, value}), do: ExDatalog.Term.from(value)
   defp term_from_parsed(:wildcard), do: ExDatalog.Term.from(:_)
 
+  defp term_from_parsed({:param, _name}) do
+    raise ExDatalog.DSL.CompileError, message: "param/1 is only valid in query bodies"
+  end
+
   # A positive body atom whose "relation" matches a declared predicate becomes
   # a callback literal; otherwise it stays a positive atom.
   defp resolve_positive_or_callback(%ExDatalog.Atom{relation: rel, terms: terms}, predicate_map) do
@@ -463,6 +528,15 @@ defmodule ExDatalog.Schema do
   end
 
   @doc false
+  def __query_params__(%{query: %ExDatalog.Query{} = query}, source, params) do
+    ExDatalog.query(source, query, params)
+  end
+
+  def __query_params__(%{name: name}, _source, _params) do
+    raise ArgumentError, "query #{inspect(name)} is a single-relation lookup; use query/2"
+  end
+
+  @doc false
   def __execute_query__(name, knowledge, queries) when is_list(queries) do
     query_map = Map.new(queries, fn q -> {q.name, q} end)
     __execute_query__(name, knowledge, query_map)
@@ -472,6 +546,9 @@ defmodule ExDatalog.Schema do
     case Map.get(queries, name) do
       nil ->
         raise ArgumentError, "unknown query #{inspect(name)}"
+
+      %{query: %ExDatalog.Query{}} ->
+        raise ArgumentError, "query #{inspect(name)} is parameterized; use query/3"
 
       q ->
         pattern = Enum.map(q.pattern, &query_term_to_pattern/1)
@@ -525,7 +602,7 @@ defmodule ExDatalog.Schema do
         field :child, :atom
       end
 
-  Supported types: `:atom`, `:integer`, `:string`, `:any`.
+  Supported types: `:atom`, `:integer`, `:string`, `:decimal`, `:any`.
   """
   defmacro relation(name, do: block) do
     quote do
@@ -598,8 +675,23 @@ defmodule ExDatalog.Schema do
 
   @doc false
   def __register_fact__(module, rel_name, args) do
-    Module.put_attribute(module, :ex_datalog_facts, {rel_name, args})
+    Module.put_attribute(module, :ex_datalog_facts, {rel_name, Enum.map(args, &fact_value/1)})
   end
+
+  defp fact_value({:-, _, [integer]}) when is_integer(integer), do: -integer
+
+  defp fact_value({:decimal, _, [string]}) when is_binary(string) do
+    case ExDatalog.Value.parse_decimal(string) do
+      {:ok, decimal} ->
+        decimal
+
+      {:error, reason} ->
+        raise ExDatalog.DSL.CompileError,
+          message: "invalid decimal literal #{inspect(string)}: #{inspect(reason)}"
+    end
+  end
+
+  defp fact_value(value), do: value
 
   @doc """
   Declares multiple facts for the same relation.
@@ -624,7 +716,7 @@ defmodule ExDatalog.Schema do
   @doc false
   def __register_facts__(module, rel_name, rows) do
     Enum.each(rows, fn args ->
-      Module.put_attribute(module, :ex_datalog_facts, {rel_name, args})
+      Module.put_attribute(module, :ex_datalog_facts, {rel_name, Enum.map(args, &fact_value/1)})
     end)
   end
 
@@ -687,9 +779,9 @@ defmodule ExDatalog.Schema do
   @doc false
   def __register_rule__(module, head, body) do
     {head_rel, head_terms} = parse_rule_head(head)
-    {body_literals, constraints} = parse_rule_body(body)
+    {body_literals, constraints, group_by} = parse_rule_body(body)
 
-    rule_data = {{head_rel, head_terms}, body_literals, constraints}
+    rule_data = {{head_rel, head_terms}, body_literals, constraints, group_by}
     Module.put_attribute(module, :ex_datalog_rules, rule_data)
   end
 
@@ -730,13 +822,29 @@ defmodule ExDatalog.Schema do
 
   defp parse_term(integer) when is_integer(integer), do: {:const, integer}
   defp parse_term(string) when is_binary(string), do: {:const, string}
+  defp parse_term({:-, _, [integer]}) when is_integer(integer), do: {:const, -integer}
+
+  defp parse_term({:param, _, [name]}) when is_atom(name) do
+    {:param, Atom.to_string(name)}
+  end
+
+  defp parse_term({:decimal, _, [string]}) when is_binary(string) do
+    case ExDatalog.Value.parse_decimal(string) do
+      {:ok, decimal} ->
+        {:const, decimal}
+
+      {:error, reason} ->
+        raise ExDatalog.DSL.CompileError,
+          message: "invalid decimal literal #{inspect(string)}: #{inspect(reason)}"
+    end
+  end
 
   defp parse_term({:agg, _, _args}) do
     raise ExDatalog.DSL.CompileError,
-      message: "use count/sum/min/max for aggregates (e.g. `count(X, N)`)"
+      message: "use count/sum/min/max/avg/count_distinct for aggregates"
   end
 
-  defp parse_term({op, _, _args}) when op in [:count, :sum, :min, :max] do
+  defp parse_term({op, _, _args}) when op in [:count, :sum, :min, :max, :avg, :count_distinct] do
     raise ExDatalog.DSL.CompileError,
       message:
         "aggregate #{op}/2 cannot appear in a rule head or as a term; " <>
@@ -759,15 +867,18 @@ defmodule ExDatalog.Schema do
   defp parse_rule_body({:__block__, _, expressions}) do
     expressions
     |> Enum.map(&parse_body_call/1)
-    |> Enum.reduce({[], []}, fn
-      {:positive, atom}, {body, constraints} ->
-        {body ++ [{:positive, atom}], constraints}
+    |> Enum.reduce({[], [], nil}, fn
+      {:positive, atom}, {body, constraints, group_by} ->
+        {body ++ [{:positive, atom}], constraints, group_by}
 
-      {:negative, atom}, {body, constraints} ->
-        {body ++ [{:negative, atom}], constraints}
+      {:negative, atom}, {body, constraints, group_by} ->
+        {body ++ [{:negative, atom}], constraints, group_by}
 
-      {:constraint, c}, {body, constraints} ->
-        {body, constraints ++ [c]}
+      {:constraint, c}, {body, constraints, group_by} ->
+        {body, constraints ++ [c], group_by}
+
+      {:group_by, vars}, {body, constraints, _group_by} ->
+        {body, constraints, vars}
     end)
   end
 
@@ -787,10 +898,20 @@ defmodule ExDatalog.Schema do
 
   defp parse_body_call({:agg, _, _args}) do
     raise ExDatalog.DSL.CompileError,
-      message: "use count/sum/min/max for aggregates (e.g. `count(X, N)`)"
+      message: "use count/sum/min/max/avg/count_distinct for aggregates"
   end
 
-  aggregate_ops = [:count, :sum, :min, :max]
+  defp parse_body_call({:group_by, _, args}) when is_list(args) do
+    vars =
+      Enum.map(args, fn
+        {name, _, nil} when is_atom(name) -> Atom.to_string(name)
+        other -> raise ExDatalog.DSL.CompileError, message: "invalid group_by #{inspect(other)}"
+      end)
+
+    {:group_by, vars}
+  end
+
+  aggregate_ops = [:count, :sum, :min, :max, :avg, :count_distinct]
 
   Enum.each(aggregate_ops, fn op ->
     defp parse_body_call({unquote(op), _, [input, result]}) do
@@ -898,8 +1019,81 @@ defmodule ExDatalog.Schema do
     end
   end
 
+  defmacro query(name, params, do: block) do
+    quote do
+      ExDatalog.Schema.__register_param_query__(
+        __MODULE__,
+        unquote(name),
+        unquote(params),
+        unquote(Macro.escape(block))
+      )
+    end
+  end
+
+  @doc """
+  Refers to a query parameter inside a parameterized query body.
+
+      eq(Book, param(:book))
+  """
+  defmacro param(name) when is_atom(name) do
+    quote do: {:param, unquote(name)}
+  end
+
   @doc false
   def __register_query__(module, name, block) do
+    if conjunctive_query_block?(block) do
+      __register_param_query__(module, name, [], block)
+    else
+      register_legacy_query(module, name, block)
+    end
+  end
+
+  @doc false
+  def __register_param_query__(module, name, params, block) do
+    {find_vars, body_block} = parse_conjunctive_query_block(name, block)
+    {body_literals, constraints, _group_by} = parse_rule_body(body_block)
+
+    if Enum.any?(constraints, &ExDatalog.Constraint.aggregate_op?(&1.op)) do
+      raise ExDatalog.DSL.CompileError,
+        message:
+          "query #{name}: aggregates are not allowed in a query body; query a materialized aggregate relation"
+    end
+
+    declared = normalize_query_params(name, params)
+    relations = Module.get_attribute(module, :ex_datalog_relations) || []
+    inferred = infer_param_types(declared, body_literals, constraints, relations)
+
+    body =
+      Enum.map(body_literals, fn {polarity, %ExDatalog.Atom{} = atom} ->
+        {polarity, %ExDatalog.Atom{atom | terms: Enum.map(atom.terms, &query_term/1)}}
+      end)
+
+    query = %ExDatalog.Query{
+      name: name,
+      params: inferred,
+      find: find_vars,
+      body: body,
+      constraints: Enum.map(constraints, &query_constraint/1)
+    }
+
+    case ExDatalog.Query.validate(query) do
+      :ok ->
+        Module.put_attribute(module, :ex_datalog_queries, %ExDatalog.Schema.QueryMeta{
+          name: name,
+          relation: nil,
+          pattern: nil,
+          find_vars: find_vars,
+          query: query,
+          params: inferred
+        })
+
+      {:error, error} ->
+        raise ExDatalog.DSL.CompileError,
+          message: "query #{name}: #{ExDatalog.EvaluationError.message(error)}"
+    end
+  end
+
+  defp register_legacy_query(module, name, block) do
     {find_vars, relation, pattern} = parse_query_block(block)
 
     where_vars =
@@ -945,6 +1139,186 @@ defmodule ExDatalog.Schema do
   defp parse_query_block({:find, _, [_find_var]}) do
     raise ExDatalog.DSL.CompileError,
       message: "query requires a `where` clause (e.g., `where relation(X, Y)`)"
+  end
+
+  defp parse_query_block(_other) do
+    raise ExDatalog.DSL.CompileError,
+      message: "query requires `find` and `where` clauses"
+  end
+
+  defp conjunctive_query_block?({:__block__, _, expressions}) do
+    Enum.any?(expressions, &match?({:where, _, [[do: _]]}, &1))
+  end
+
+  defp conjunctive_query_block?(_), do: false
+
+  defp parse_conjunctive_query_block(name, {:__block__, _, expressions}) do
+    {find_vars, body} =
+      Enum.reduce(expressions, {nil, nil}, fn
+        {:find, _, vars}, {_find, body} ->
+          vars_list = if is_list(vars), do: vars, else: [vars]
+          {Enum.map(vars_list, &extract_var_name/1), body}
+
+        {:where, _, [[do: body]]}, {find, _body} ->
+          {find, body}
+
+        other, _acc ->
+          raise ExDatalog.DSL.CompileError,
+            message: "query #{name}: unsupported clause #{inspect(other)}"
+      end)
+
+    cond do
+      is_nil(find_vars) ->
+        raise ExDatalog.DSL.CompileError, message: "query #{name}: missing `find` clause"
+
+      is_nil(body) ->
+        raise ExDatalog.DSL.CompileError,
+          message: "query #{name}: missing `where do` body"
+
+      true ->
+        {find_vars, body}
+    end
+  end
+
+  defp parse_conjunctive_query_block(name, _block) do
+    raise ExDatalog.DSL.CompileError,
+      message: "query #{name}: parameterized queries need `find` and `where do` clauses"
+  end
+
+  defp normalize_query_params(name, params) when is_list(params) do
+    Enum.map(params, fn
+      param when is_atom(param) ->
+        {Atom.to_string(param), :any}
+
+      {param, type} when is_atom(param) ->
+        unless ExDatalog.Value.valid_type?(type) do
+          raise ExDatalog.DSL.CompileError,
+            message: "query #{name}: invalid parameter type #{inspect(type)}"
+        end
+
+        {Atom.to_string(param), type}
+
+      other ->
+        raise ExDatalog.DSL.CompileError,
+          message: "query #{name}: invalid parameter #{inspect(other)}"
+    end)
+  end
+
+  defp infer_param_types(declared, body_literals, constraints, relations) do
+    schemas =
+      Map.new(relations, fn rel ->
+        {Atom.to_string(rel.name), Enum.map(rel.fields, & &1.type)}
+      end)
+
+    from_atoms =
+      Enum.reduce(body_literals, %{}, fn {_polarity, atom}, acc ->
+        types = Map.get(schemas, atom.relation, [])
+
+        atom.terms
+        |> Enum.zip(types)
+        |> Enum.reduce(acc, fn
+          {{:param, param}, type}, inner -> put_param_type(inner, param, type)
+          _, inner -> inner
+        end)
+      end)
+
+    var_types = infer_var_types(body_literals, schemas)
+
+    from_constraints =
+      Enum.reduce(constraints, from_atoms, fn constraint, acc ->
+        infer_constraint_param(constraint, var_types, acc)
+      end)
+
+    Enum.map(declared, fn {param, declared_type} ->
+      inferred = Map.get(from_constraints, param, declared_type)
+
+      type =
+        cond do
+          declared_type != :any and inferred != :any and declared_type != inferred ->
+            raise ExDatalog.DSL.CompileError,
+              message:
+                "query parameter #{param}: declared #{inspect(declared_type)} conflicts with #{inspect(inferred)}"
+
+          declared_type != :any ->
+            declared_type
+
+          true ->
+            inferred
+        end
+
+      {param, type}
+    end)
+  end
+
+  defp infer_var_types(body_literals, schemas) do
+    Enum.reduce(body_literals, %{}, fn {_polarity, atom}, acc ->
+      types = Map.get(schemas, atom.relation, [])
+
+      atom.terms
+      |> Enum.zip(types)
+      |> Enum.reduce(acc, fn
+        {{:var, var}, type}, inner -> Map.put_new(inner, var, type)
+        _, inner -> inner
+      end)
+    end)
+  end
+
+  defp infer_constraint_param(
+         %ExDatalog.Constraint{op: op, left: left, right: right},
+         var_types,
+         acc
+       )
+       when op in [:eq, :neq, :gt, :gte, :lt, :lte] do
+    acc
+    |> maybe_param_from_var(left, right, var_types)
+    |> maybe_param_from_var(right, left, var_types)
+  end
+
+  defp infer_constraint_param(_constraint, _var_types, acc), do: acc
+
+  defp maybe_param_from_var(acc, {:param, param}, {:var, var}, var_types) do
+    case Map.get(var_types, var) do
+      nil -> acc
+      type -> put_param_type(acc, param, type)
+    end
+  end
+
+  defp maybe_param_from_var(acc, _left, _right, _var_types), do: acc
+
+  defp put_param_type(acc, param, type) do
+    case Map.get(acc, param) do
+      nil ->
+        Map.put(acc, param, type)
+
+      ^type ->
+        acc
+
+      :any ->
+        Map.put(acc, param, type)
+
+      other when type == :any ->
+        Map.put(acc, param, other)
+
+      other ->
+        raise ExDatalog.DSL.CompileError,
+          message:
+            "query parameter #{param}: conflicting types #{inspect(other)} and #{inspect(type)}"
+    end
+  end
+
+  defp query_term({:param, name}), do: {:param, name}
+  defp query_term(term), do: term_from_parsed(term)
+
+  defp query_constraint(%ExDatalog.Constraint{} = constraint), do: constraint
+
+  defp query_relations(%ExDatalog.Query{body: body}) do
+    body
+    |> Enum.flat_map(fn
+      {:positive, %{relation: rel}} -> [rel]
+      {:negative, %{relation: rel}} -> [rel]
+      _ -> []
+    end)
+    |> Enum.uniq()
   end
 
   defp parse_query_term({:__aliases__, _, [alias_name]} = _var) when is_atom(alias_name) do

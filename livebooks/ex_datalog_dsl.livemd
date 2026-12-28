@@ -11,7 +11,7 @@ Mix.install([
 Welcome to the ExDatalog DSL tutorial! This livebook walks through the `use ExDatalog.Schema` DSL (v0.4.0) for declaring Datalog programs in Elixir.
 
 `
-Mix.install([{:ex_datalog, "~> 0.6.0"}])
+Mix.install([{:ex_datalog, "~> 0.7.0"}])
 `
 
 ## 1. Relations — Declaring Typed Schemas
@@ -496,7 +496,7 @@ IO.puts("Different: #{inspect(MapSet.to_list(ExDatalog.Knowledge.get(knowledge, 
 
 ## 8. Aggregate Syntax Preview — Parsed but Not Executable
 
-Aggregates have a **parsed syntax** but are **not yet executable**. Writing a rule with `agg(:function, variable)` triggers parsing, but materialization returns an error:
+Aggregates appear in the rule body. The result variable must also appear in the head:
 
 ```elixir
 defmodule AggPreview do
@@ -518,34 +518,16 @@ defmodule AggPreview do
     row :carol, :infra
   end
 
-  # This rule parses but cannot be materialized yet.
-  # The agg/2 syntax is reserved for a future release (v0.6.0).
-  #
-  # rule employee_count(D, agg(:count, E)) do
-  #   employee(E, D)
-  # end
+  rule employee_count(D, N) do
+    employee(E, D)
+    count(E, N)
+  end
 end
 ```
 
-Attempting to materialize a program containing aggregates will return:
+Aggregates appear in the rule body. The result variable must also appear in the head:
 
 ```elixir
-# {:error, %ExDatalog.UnsupportedFeature{feature: :aggregates, planned_for: "v0.6.0"}}
+{:ok, knowledge} = AggPreview.materialize()
+ExDatalog.Knowledge.get(knowledge, "employee_count")
 ```
-
-The `UnsupportedFeature` struct can be inspected directly:
-
-```elixir
-%ExDatalog.UnsupportedFeature{feature: :aggregates, planned_for: "v0.6.0"}
-|> IO.inspect()
-```
-
-When aggregates land in a future release, the syntax will look like:
-
-```elixir
-# rule employee_count(D, agg(:count, E)) do
-#   employee(E, D)
-# end
-```
-
-Until then, you can compute aggregations in Elixir by querying materialized knowledge and post-processing the results.

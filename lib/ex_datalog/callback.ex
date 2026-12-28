@@ -22,10 +22,11 @@ defmodule ExDatalog.Callback do
   - **Deterministic** — the same arguments always produce the same result.
   - **Side-effect free** — no I/O, mutation, or messaging.
 
-  The engine enforces only timeout and exception isolation: a callback that
-  exceeds `callback_timeout_ms` (default 100ms) or raises is treated as a
-  filtered binding (the fact is not derived). Determinism and purity are
-  caller contracts, not enforced by the engine.
+  The engine enforces timeout and exception isolation: a callback that
+  exceeds `callback_timeout_ms` (default 100ms) or raises is an evaluation
+  error by default. Pass `callback_error: :filter` to restore the v0.6
+  behavior that drops the binding. Determinism and purity are caller
+  contracts, not enforced by the engine.
 
   ## Examples
 

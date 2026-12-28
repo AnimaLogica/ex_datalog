@@ -62,6 +62,38 @@ defmodule ExDatalog.CompilerTest do
     end
   end
 
+  test "stratum rule_ids match compiled rule ids after reordering" do
+    program =
+      Program.new()
+      |> Program.add_relation("a", [:atom])
+      |> Program.add_relation("p", [:atom])
+      |> Program.add_relation("r", [:atom])
+      |> Program.add_relation("q", [:atom])
+      |> Program.add_fact("a", [:x])
+      |> Program.add_rule(
+        Rule.new(
+          Atom.new("q", [Term.var("X")]),
+          [
+            {:positive, Atom.new("p", [Term.var("X")])},
+            {:negative, Atom.new("r", [Term.var("X")])}
+          ]
+        )
+      )
+      |> Program.add_rule(
+        Rule.new(
+          Atom.new("p", [Term.var("X")]),
+          [{:positive, Atom.new("a", [Term.var("X")])}]
+        )
+      )
+
+    assert {:ok, ir} = Compiler.compile(program)
+
+    for stratum <- ir.strata, id <- stratum.rule_ids do
+      rule = Enum.find(ir.rules, &(&1.id == id))
+      assert rule.stratum == stratum.index
+    end
+  end
+
   describe "compile/1 with stratified negation" do
     test "compiles a program with negation across strata" do
       program =

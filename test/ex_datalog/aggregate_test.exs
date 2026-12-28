@@ -121,7 +121,7 @@ defmodule ExDatalog.AggregateTest do
   end
 
   describe "aggregate validation" do
-    test "rejects more than one aggregate per rule" do
+    test "allows more than one aggregate per rule" do
       program =
         Program.new()
         |> Program.add_relation("emp", [:atom, :atom, :integer])
@@ -137,8 +137,7 @@ defmodule ExDatalog.AggregateTest do
           )
         )
 
-      assert {:error, errors} = ExDatalog.materialize(program)
-      assert Enum.any?(errors, fn e -> e.kind == :multiple_aggregates end)
+      assert {:ok, _} = ExDatalog.validate(program)
     end
 
     test "rejects aggregate over a self-recursive relation" do
@@ -212,25 +211,31 @@ defmodule ExDatalog.AggregateTest do
     test "sum raises ArgumentError on a non-integer input" do
       program = non_integer_agg_program(Constraint.sum(Term.var("A"), Term.var("T")))
 
-      assert_raise ArgumentError, ~r/sum aggregate requires integer inputs/, fn ->
-        ExDatalog.materialize(program)
-      end
+      assert_raise ArgumentError,
+                   ~r/aggregate requires homogeneous integer or Decimal inputs/,
+                   fn ->
+                     ExDatalog.materialize(program)
+                   end
     end
 
     test "min raises ArgumentError on a non-integer input" do
       program = non_integer_agg_program(Constraint.min(Term.var("A"), Term.var("T")))
 
-      assert_raise ArgumentError, ~r/min aggregate requires integer inputs/, fn ->
-        ExDatalog.materialize(program)
-      end
+      assert_raise ArgumentError,
+                   ~r/aggregate requires homogeneous integer or Decimal inputs/,
+                   fn ->
+                     ExDatalog.materialize(program)
+                   end
     end
 
     test "max raises ArgumentError on a non-integer input" do
       program = non_integer_agg_program(Constraint.max(Term.var("A"), Term.var("T")))
 
-      assert_raise ArgumentError, ~r/max aggregate requires integer inputs/, fn ->
-        ExDatalog.materialize(program)
-      end
+      assert_raise ArgumentError,
+                   ~r/aggregate requires homogeneous integer or Decimal inputs/,
+                   fn ->
+                     ExDatalog.materialize(program)
+                   end
     end
 
     test "count accepts non-integer inputs (counts group size)" do

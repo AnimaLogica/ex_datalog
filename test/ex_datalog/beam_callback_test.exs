@@ -65,7 +65,7 @@ defmodule ExDatalog.BeamCallbackTest do
   end
 
   describe "exception and timeout isolation" do
-    test "a raising callback filters the binding" do
+    test "a raising callback is an error by default" do
       program =
         Program.new()
         |> Program.add_relation("num", [:integer])
@@ -81,11 +81,14 @@ defmodule ExDatalog.BeamCallbackTest do
           )
         )
 
-      {:ok, knowledge} = ExDatalog.materialize(program)
+      assert {:error, %ExDatalog.EvaluationError{reason: :callback_exception}} =
+               ExDatalog.materialize(program)
+
+      {:ok, knowledge} = ExDatalog.materialize(program, callback_error: :filter)
       assert MapSet.size(Knowledge.get(knowledge, "ok")) == 0
     end
 
-    test "a slow callback is filtered by the timeout" do
+    test "a slow callback times out as an error by default" do
       program =
         Program.new()
         |> Program.add_relation("num", [:integer])
@@ -101,7 +104,12 @@ defmodule ExDatalog.BeamCallbackTest do
           )
         )
 
-      {:ok, knowledge} = ExDatalog.materialize(program, callback_timeout_ms: 50)
+      assert {:error, %ExDatalog.EvaluationError{reason: :callback_timeout}} =
+               ExDatalog.materialize(program, callback_timeout_ms: 50)
+
+      {:ok, knowledge} =
+        ExDatalog.materialize(program, callback_timeout_ms: 50, callback_error: :filter)
+
       assert MapSet.size(Knowledge.get(knowledge, "ok")) == 0
     end
 
@@ -125,7 +133,9 @@ defmodule ExDatalog.BeamCallbackTest do
       # process is killed and its late result must be flushed. Run materialize in
       # this test process, then wait past the callback's completion time and
       # assert nothing leaked into our mailbox.
-      {:ok, _knowledge} = ExDatalog.materialize(program, callback_timeout_ms: 50)
+      assert {:error, %ExDatalog.EvaluationError{reason: :callback_timeout}} =
+               ExDatalog.materialize(program, callback_timeout_ms: 50)
+
       Process.sleep(600)
 
       receive do

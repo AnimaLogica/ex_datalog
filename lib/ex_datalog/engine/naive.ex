@@ -51,6 +51,8 @@ defmodule ExDatalog.Engine.Naive do
 
   @behaviour ExDatalog.Engine
 
+  alias ExDatalog.DecimalContext
+  alias ExDatalog.Engine.Deadline
   alias ExDatalog.Engine.Evaluator
   alias ExDatalog.IR
   alias ExDatalog.Knowledge
@@ -85,8 +87,21 @@ defmodule ExDatalog.Engine.Naive do
 
   See `#{inspect(__MODULE__)}` moduledoc for algorithm details.
   """
-  @spec evaluate(IR.t(), keyword()) :: {:ok, Knowledge.t()} | {:error, term()}
+  @spec evaluate(IR.t(), keyword()) ::
+          {:ok, Knowledge.t()}
+          | {:partial, Knowledge.t(), ExDatalog.EvaluationError.t()}
+          | {:error, term()}
   def evaluate(%IR{} = ir, opts \\ []) do
+    case ExDatalog.Options.validate(opts) do
+      {:error, error} ->
+        {:error, error}
+
+      :ok ->
+        evaluate_validated(ir, opts)
+    end
+  end
+
+  defp evaluate_validated(%IR{} = ir, opts) do
     case Keyword.get(opts, :strategy, :semi_naive) do
       :semi_naive ->
         evaluate_semi_naive(ir, opts)
@@ -108,10 +123,24 @@ defmodule ExDatalog.Engine.Naive do
       goal ->
         case ExDatalog.MagicSets.transform(ir, goal) do
           {:ok, transformed_ir} ->
-            evaluate_semi_naive(transformed_ir, Keyword.delete(opts, :strategy))
+            evaluate_semi_naive(
+              transformed_ir,
+              Keyword.put(opts, :strategy_effective, :magic_sets)
+            )
 
-          {:fallback, _reason} ->
-            evaluate_semi_naive(ir, opts)
+          {:fallback, reason} ->
+            :telemetry.execute(
+              [:ex_datalog, :strategy, :fallback],
+              %{count: 1},
+              %{reason: reason}
+            )
+
+            evaluate_semi_naive(
+              ir,
+              opts
+              |> Keyword.put(:strategy_fallback, reason)
+              |> Keyword.put(:strategy_effective, :semi_naive)
+            )
         end
     end
   end
@@ -163,61 +192,128 @@ defmodule ExDatalog.Engine.Naive do
       end)
       |> Map.new()
 
-    state0 = storage_mod.init(schemas, storage_opts)
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    state_key = {:ex_datalog_storage, make_ref()}
+    Process.put(state_key, nil)
+    Deadline.put(deadline)
 
-    constraint_ctx = %ExDatalog.Constraint.Context{
-      capabilities: storage_mod.capabilities(state0),
-      opts: opts
-    }
+    DecimalContext.with_context(opts, fn ->
+      try do
+        state0 = storage_mod.init(schemas, storage_opts)
+        Process.put(state_key, state0)
 
-    try do
-      state0 = load_facts(state0, ir.facts, storage_mod)
+        constraint_ctx = %ExDatalog.Constraint.Context{
+          capabilities: storage_mod.capabilities(state0),
+          opts: opts
+        }
 
-      base_origins =
-        if explain do
-          init_base_origins(ir.facts)
-        else
-          nil
-        end
+        state0 = load_facts(state0, ir.facts, storage_mod)
+        Process.put(state_key, state0)
 
-      {state_final, total_iterations, origins, termination} =
-        eval_strata(
-          state0,
-          ir.strata,
-          ir.rules,
-          max_iterations,
-          timeout_ms,
-          storage_mod,
-          base_origins,
-          constraint_ctx
+        base_origins =
+          if explain do
+            init_base_origins(ir.facts)
+          else
+            nil
+          end
+
+        {state_final, total_iterations, origins, termination, failed_stratum} =
+          eval_strata(
+            state0,
+            ir.strata,
+            ir.rules,
+            max_iterations,
+            deadline,
+            storage_mod,
+            base_origins,
+            constraint_ctx
+          )
+
+        Process.put(state_key, state_final)
+
+        result =
+          build_result(%{
+            state: state_final,
+            schemas: schemas,
+            storage_mod: storage_mod,
+            total_iterations: total_iterations,
+            start_time: start_time,
+            explain: explain,
+            ir: ir,
+            origins: origins,
+            termination: termination,
+            opts: opts,
+            failed_stratum: failed_stratum
+          })
+
+        caps = storage_mod.capabilities(state_final)
+
+        emit_result_telemetry(
+          start_time,
+          total_iterations,
+          result,
+          caps,
+          stratum_count
         )
 
-      result =
-        build_result(%{
-          state: state_final,
-          schemas: schemas,
-          storage_mod: storage_mod,
-          total_iterations: total_iterations,
-          start_time: start_time,
-          explain: explain,
-          ir: ir,
-          origins: origins,
-          termination: termination
-        })
+        finish_evaluation(result, termination, failed_stratum, total_iterations, start_time, opts)
+      catch
+        {:callback_error, error} ->
+          :telemetry.execute(
+            [:ex_datalog, :callback, :failure],
+            %{count: 1},
+            %{reason: error.reason}
+          )
 
-      caps = storage_mod.capabilities(state_final)
+          {:error, error}
 
-      emit_result_telemetry(
-        start_time,
-        total_iterations,
-        result,
-        caps,
-        stratum_count
-      )
+        {:eval_timeout} ->
+          error = %ExDatalog.EvaluationError{reason: :timeout, elapsed_ms: timeout_ms}
 
-      {:ok, result}
-    after
-      storage_mod.teardown(state0)
+          if Keyword.get(opts, :on_incomplete, :error) == :partial do
+            {:error, error}
+          else
+            {:error, error}
+          end
+      after
+        Deadline.clear()
+
+        case Process.get(state_key) do
+          nil -> :ok
+          state -> storage_mod.teardown(state)
+        end
+
+        Process.delete(state_key)
+      end
+    end)
+  end
+
+  defp finish_evaluation(result, :fixpoint, _stratum, _iterations, _start, _opts) do
+    {:ok, result}
+  end
+
+  defp finish_evaluation(result, reason, stratum, iterations, start_time, opts) do
+    elapsed_ms = System.monotonic_time(:microsecond) - start_time
+    elapsed_ms = div(elapsed_ms, 1000)
+
+    error = %ExDatalog.EvaluationError{
+      reason: reason,
+      stratum: stratum,
+      iterations: iterations,
+      elapsed_ms: elapsed_ms
+    }
+
+    :telemetry.execute(
+      [:ex_datalog, :materialize, :incomplete],
+      %{iterations: iterations, elapsed_ms: elapsed_ms},
+      %{reason: reason, stratum: stratum}
+    )
+
+    result = put_in(result.stats[:completeness], :partial)
+
+    case Keyword.get(opts, :on_incomplete, :error) do
+      :partial -> {:partial, result, error}
+      _ -> {:error, error}
     end
   end
 
@@ -230,7 +326,9 @@ defmodule ExDatalog.Engine.Naive do
          explain: explain,
          ir: ir,
          origins: origins,
-         termination: termination
+         termination: termination,
+         opts: opts,
+         failed_stratum: failed_stratum
        }) do
     duration_us = System.monotonic_time(:microsecond) - start_time
 
@@ -269,10 +367,26 @@ defmodule ExDatalog.Engine.Naive do
         duration_us: duration_us,
         relation_sizes: relation_sizes,
         capabilities: caps,
-        termination: termination
+        termination: termination,
+        completeness: if(termination == :fixpoint, do: :complete, else: :partial),
+        completed_strata: failed_stratum,
+        strategy: Keyword.get(opts, :strategy, :semi_naive),
+        strategy_effective:
+          Keyword.get(opts, :strategy_effective, Keyword.get(opts, :strategy, :semi_naive)),
+        strategy_fallback: Keyword.get(opts, :strategy_fallback),
+        goal: Keyword.get(opts, :goal),
+        scope: scope_from_opts(opts)
       },
-      provenance: provenance
+      provenance: provenance,
+      schemas: schemas
     }
+  end
+
+  defp scope_from_opts(opts) do
+    case Keyword.get(opts, :goal) do
+      {relation, _pattern} -> {:goal, relation}
+      _ -> :global
+    end
   end
 
   defp emit_result_telemetry(start_time, total_iterations, result, caps, stratum_count) do
@@ -346,7 +460,7 @@ defmodule ExDatalog.Engine.Naive do
 
   defp has_aggregate?(%IR.Rule{body: body}) do
     Enum.any?(body, fn
-      {:constraint, %IR.Constraint{op: op}} -> op in [:count, :sum, :min, :max]
+      {:constraint, %IR.Constraint{op: op}} -> ExDatalog.Constraint.aggregate_op?(op)
       _ -> false
     end)
   end
@@ -399,26 +513,38 @@ defmodule ExDatalog.Engine.Naive do
          base_origins,
          ctx
        ) do
-    Enum.reduce(strata, {state, 0, base_origins, :fixpoint}, fn %IR.Stratum{index: stratum_idx},
-                                                                {s, total_iter, origins, term} ->
+    Enum.reduce_while(strata, {state, 0, base_origins, :fixpoint, nil}, fn %IR.Stratum{
+                                                                             index: stratum_idx
+                                                                           },
+                                                                           {s, total_iter,
+                                                                            origins, term,
+                                                                            _failed} ->
       stratum_rules = Enum.filter(rules, fn r -> r.stratum == stratum_idx end)
 
       if stratum_rules == [] do
-        {s, total_iter, origins, term}
+        {:cont, {s, total_iter, origins, term, nil}}
       else
         {new_state, iters, new_origins, stratum_term} =
           eval_stratum(s, stratum_rules, max_iterations, timeout_ms, storage_mod, origins, ctx)
 
-        worst_term = worst_termination(term, stratum_term)
-        {new_state, total_iter + iters, new_origins, worst_term}
+        continue_or_halt(
+          stratum_term,
+          new_state,
+          total_iter + iters,
+          new_origins,
+          stratum_idx
+        )
       end
     end)
   end
 
-  defp worst_termination(:fixpoint, other), do: other
-  defp worst_termination(:iteration_limit, _), do: :iteration_limit
-  defp worst_termination(:timeout, :iteration_limit), do: :iteration_limit
-  defp worst_termination(:timeout, _), do: :timeout
+  defp continue_or_halt(:fixpoint, state, iters, origins, _stratum_idx) do
+    {:cont, {state, iters, origins, :fixpoint, nil}}
+  end
+
+  defp continue_or_halt(term, state, iters, origins, stratum_idx) do
+    {:halt, {state, iters, origins, term, stratum_idx}}
+  end
 
   defp eval_stratum(
          state,
@@ -430,7 +556,7 @@ defmodule ExDatalog.Engine.Naive do
          constraint_ctx
        ) do
     all_rels = all_relation_names(rules)
-    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    deadline = timeout_ms
 
     full = snapshot_facts(state, all_rels, storage_mod)
     delta = full
@@ -452,30 +578,66 @@ defmodule ExDatalog.Engine.Naive do
       termination: :fixpoint
     }
 
-    ctx = fixpoint(ctx)
+    ctx =
+      try do
+        fixpoint(ctx)
+      catch
+        {:eval_timeout} -> %{ctx | termination: :timeout}
+      end
 
     {ctx.state, ctx.iteration, ctx.origins, ctx.termination}
   end
 
-  defp fixpoint(%{iteration: iter, max_iterations: max} = ctx) when iter >= max do
-    %{ctx | termination: :iteration_limit}
+  defp fixpoint(ctx) do
+    cond do
+      System.monotonic_time(:millisecond) > ctx.deadline ->
+        %{ctx | termination: :timeout}
+
+      delta_empty?(ctx.delta, ctx.all_rels) and not empty_delta_pass?(ctx) ->
+        ctx
+
+      ctx.iteration >= ctx.max_iterations ->
+        if derives_new?(ctx) do
+          %{ctx | termination: :iteration_limit}
+        else
+          ctx
+        end
+
+      true ->
+        iterate(ctx)
+    end
   end
 
-  defp fixpoint(ctx) do
-    if System.monotonic_time(:millisecond) > ctx.deadline do
-      %{ctx | termination: :timeout}
-    else
-      if delta_empty?(ctx.delta, ctx.all_rels) do
-        ctx
-      else
-        iterate(ctx)
-      end
-    end
+  defp empty_delta_pass?(ctx) do
+    ctx.iteration == 0 and
+      Enum.any?(ctx.rules, fn rule ->
+        not Enum.any?(rule.body, &match?({:positive, _}, &1))
+      end)
+  end
+
+  defp derives_new?(ctx) do
+    {derived, _origins} =
+      derive(ctx.rules, ctx.full, ctx.delta, ctx.old, false, ctx.constraint_ctx)
+
+    derived
+    |> filter_new(ctx.full)
+    |> all_mapsets_empty?()
+    |> Kernel.not()
+  catch
+    {:eval_timeout} -> throw({:eval_timeout})
   end
 
   defp iterate(ctx) do
     track_origins = ctx.origins != nil
 
+    try do
+      iterate_body(ctx, track_origins)
+    catch
+      {:eval_timeout} -> %{ctx | termination: :timeout}
+    end
+  end
+
+  defp iterate_body(ctx, track_origins) do
     {derived_all, derived_origins} =
       derive(ctx.rules, ctx.full, ctx.delta, ctx.old, track_origins, ctx.constraint_ctx)
 
@@ -654,8 +816,5 @@ defmodule ExDatalog.Engine.Naive do
     |> Enum.uniq()
   end
 
-  defp ir_value_to_native({:int, n}), do: n
-  defp ir_value_to_native({:str, s}), do: s
-  defp ir_value_to_native({:atom, a}), do: a
-  defp ir_value_to_native({:list, elements}), do: Enum.map(elements, &ir_value_to_native/1)
+  defp ir_value_to_native(value), do: ExDatalog.Value.from_ir(value)
 end

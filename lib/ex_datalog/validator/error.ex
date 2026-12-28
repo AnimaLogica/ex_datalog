@@ -21,10 +21,15 @@ defmodule ExDatalog.Validator.Error do
   | `:unstratified_negation` | 2 | A negative edge appears in a dependency cycle |
   | `:unbound_constraint_variable` | 2 | A constraint references a variable not yet bound |
   | `:invalid_body_literal` | 1 | A body literal is not `{:positive, atom}` or `{:negative, atom}` |
-  | `:multiple_aggregates` | 2 | A rule contains more than one aggregate constraint |
+  | `:multiple_aggregates` | 2 | Unused since v0.7; several aggregates in one rule are allowed |
   | `:aggregate_in_recursion` | 2 | An aggregate appears in a self-recursive rule |
   | `:unstratified_aggregate` | 2 | An aggregate's input relation is not in a strictly lower stratum |
   | `:invalid_callback` | 2 | A callback references a missing module/function or wrong arity |
+  | `:invalid_type` | 1 | A relation declares an unsupported type name |
+  | `:type_mismatch` | 1 | A fact, constant, or variable disagrees with a declared column type |
+  | `:aggregate_output_bound` | 2 | An aggregate output is already bound or repeated |
+  | `:aggregate_dependency` | 2 | An aggregate or constraint reads another aggregate's output |
+  | `:invalid_group_by` | 2 | `group_by` does not match the non-aggregate head variables |
 
   ## Examples
 
@@ -52,6 +57,11 @@ defmodule ExDatalog.Validator.Error do
           | :aggregate_in_recursion
           | :unstratified_aggregate
           | :invalid_callback
+          | :invalid_type
+          | :type_mismatch
+          | :aggregate_output_bound
+          | :aggregate_dependency
+          | :invalid_group_by
 
   @type t :: %__MODULE__{
           kind: kind(),

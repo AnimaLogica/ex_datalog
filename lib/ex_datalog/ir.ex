@@ -35,10 +35,14 @@ defmodule ExDatalog.IR do
 
   """
 
-  @type ir_type :: :integer | :string | :atom | :any
+  @type ir_type :: ExDatalog.Value.type_name()
 
   @type ir_value ::
-          {:int, integer()} | {:str, String.t()} | {:atom, atom()} | {:list, [ir_value()]}
+          {:int, integer()}
+          | {:str, String.t()}
+          | {:atom, atom()}
+          | {:decimal, Decimal.t()}
+          | {:list, [ir_value()]}
 
   @type ir_term :: {:var, String.t()} | {:const, ir_value()} | :wildcard
 
@@ -301,18 +305,8 @@ defmodule ExDatalog.IR do
   """
   @spec from_term(ExDatalog.Term.t()) :: ir_term()
   def from_term({:var, name}), do: {:var, name}
-  def from_term({:const, value}) when is_integer(value), do: {:const, {:int, value}}
-  def from_term({:const, value}) when is_binary(value), do: {:const, {:str, value}}
-  def from_term({:const, value}) when is_atom(value), do: {:const, {:atom, value}}
-
-  def from_term({:const, value}) when is_list(value),
-    do: {:const, {:list, Enum.map(value, &tag_const_value/1)}}
-
+  def from_term({:const, value}), do: {:const, ExDatalog.Value.to_ir(value)}
   def from_term(:wildcard), do: :wildcard
-
-  defp tag_const_value(v) when is_integer(v), do: {:int, v}
-  defp tag_const_value(v) when is_binary(v), do: {:str, v}
-  defp tag_const_value(v) when is_atom(v), do: {:atom, v}
 
   @doc """
   Converts an AST constraint to an IR constraint.
@@ -379,9 +373,6 @@ defmodule ExDatalog.IR do
   - `{:atom, a}` → `a`
   - `{:list, elements}` → `elements` (each element is recursively converted)
   """
-  @spec value_to_native(ir_value()) :: term()
-  def value_to_native({:int, n}), do: n
-  def value_to_native({:str, s}), do: s
-  def value_to_native({:atom, a}), do: a
-  def value_to_native({:list, elements}), do: Enum.map(elements, &value_to_native/1)
+  @spec value_to_native(ir_value()) :: ExDatalog.Value.native()
+  def value_to_native(value), do: ExDatalog.Value.from_ir(value)
 end

@@ -42,9 +42,116 @@ defmodule ExDatalog.MagicSets do
       not has_bound_position?(goal_pattern) ->
         {:fallback, :no_bound_positions}
 
+      magic_name_collision?(ir) ->
+        {:fallback, :magic_name_collision}
+
+      mutually_recursive?(ir, goal_relation) ->
+        {:fallback, :mutual_recursion}
+
+      not demand_bound?(ir, goal_relation, goal_pattern) ->
+        {:fallback, :unbound_demand}
+
       true ->
         do_transform(ir, goal_relation, goal_pattern)
     end
+  end
+
+  defp magic_name_collision?(%IR{relations: relations}) do
+    Enum.any?(relations, fn %IR.Relation{name: name} -> String.starts_with?(name, "magic_") end)
+  end
+
+  # The rewrite only propagates demand for the goal relation. A goal that
+  # depends on another relation in the same cycle can miss facts, so fall back.
+  defp mutually_recursive?(%IR{rules: rules}, goal_relation) do
+    graph = dependency_graph(rules)
+    reachable = reachable_from(graph, goal_relation)
+
+    goal_relation in reachable and
+      Enum.any?(reachable, &(&1 != goal_relation and goal_relation in reachable_from(graph, &1)))
+  end
+
+  defp dependency_graph(rules) do
+    Enum.reduce(rules, %{}, fn %IR.Rule{head: head, body: body}, acc ->
+      deps =
+        for {:positive, %IR.Atom{relation: rel}} <- body, do: rel
+
+      Map.update(acc, head.relation, MapSet.new(deps), &MapSet.union(&1, MapSet.new(deps)))
+    end)
+  end
+
+  defp reachable_from(graph, start), do: reachable_from(graph, [start], %{})
+
+  defp reachable_from(_graph, [], seen), do: MapSet.new(Map.keys(seen))
+
+  defp reachable_from(graph, [node | rest], seen) do
+    if Map.has_key?(seen, node) do
+      reachable_from(graph, rest, seen)
+    else
+      next = graph |> Map.get(node, MapSet.new()) |> MapSet.to_list()
+      reachable_from(graph, next ++ rest, Map.put(seen, node, true))
+    end
+  end
+
+  # Every bound goal position of a recursive body atom must be a constant or a
+  # variable bound by the head, or by a positive atom before that recursive atom.
+  defp demand_bound?(%IR{rules: rules}, goal_relation, goal_pattern) do
+    bound_positions = bound_positions(goal_pattern)
+
+    rules
+    |> Enum.filter(&(&1.head.relation == goal_relation))
+    |> Enum.all?(&rule_demand_bound?(&1, goal_relation, bound_positions))
+  end
+
+  defp rule_demand_bound?(%IR.Rule{head: head, body: body}, goal_relation, bound_positions) do
+    head_bound = bound_vars(head, bound_positions)
+
+    body
+    |> Enum.with_index()
+    |> Enum.all?(fn
+      {{:positive, %IR.Atom{relation: ^goal_relation} = atom}, idx} ->
+        prefix = Enum.take(body, idx)
+        bound = MapSet.union(head_bound, vars_bound_by(prefix))
+        positions_bound?(atom, bound_positions, bound)
+
+      _other ->
+        true
+    end)
+  end
+
+  defp bound_vars(%IR.Atom{terms: terms}, bound_positions) do
+    bound_positions
+    |> Enum.flat_map(fn pos ->
+      case Enum.at(terms, pos) do
+        {:var, name} -> [name]
+        _ -> []
+      end
+    end)
+    |> MapSet.new()
+  end
+
+  defp vars_bound_by(prefix) do
+    prefix
+    |> Enum.flat_map(fn
+      {:positive, %IR.Atom{terms: terms}} ->
+        Enum.flat_map(terms, fn
+          {:var, name} -> [name]
+          _ -> []
+        end)
+
+      _ ->
+        []
+    end)
+    |> MapSet.new()
+  end
+
+  defp positions_bound?(%IR.Atom{terms: terms}, bound_positions, bound) do
+    Enum.all?(bound_positions, fn pos ->
+      case Enum.at(terms, pos) do
+        {:var, name} -> MapSet.member?(bound, name)
+        {:const, _} -> true
+        _ -> false
+      end
+    end)
   end
 
   # --- Scope checks ---
@@ -61,7 +168,7 @@ defmodule ExDatalog.MagicSets do
 
   defp has_aggregate?(%IR.Rule{body: body}) do
     Enum.any?(body, fn
-      {:constraint, %IR.Constraint{op: op}} -> op in [:count, :sum, :min, :max]
+      {:constraint, %IR.Constraint{op: op}} -> ExDatalog.Constraint.aggregate_op?(op)
       _ -> false
     end)
   end
@@ -176,9 +283,7 @@ defmodule ExDatalog.MagicSets do
     end
   end
 
-  defp to_ir_value(v) when is_integer(v), do: {:int, v}
-  defp to_ir_value(v) when is_binary(v), do: {:str, v}
-  defp to_ir_value(v) when is_atom(v), do: {:atom, v}
+  defp to_ir_value(v), do: ExDatalog.Value.to_ir(v)
 
   # Rewrite a rule whose head is the goal relation: prepend the magic predicate
   # binding the bound head positions, so derivation is demand-restricted. Also

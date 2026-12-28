@@ -284,6 +284,24 @@ defmodule ExDatalog.ProvenanceTest do
     )
   end
 
+  test "explain records ground tuples for wildcard body atoms" do
+    {:ok, knowledge} =
+      Program.new()
+      |> Program.add_relation("trade", [:atom, :atom])
+      |> Program.add_relation("book", [:atom])
+      |> Program.add_fact("trade", [:t1, :alpha])
+      |> Program.add_rule(
+        Rule.new(
+          Atom.new("book", [Term.var("B")]),
+          [{:positive, Atom.new("trade", [:wildcard, Term.var("B")])}]
+        )
+      )
+      |> ExDatalog.materialize(explain: true)
+
+    {:ok, tree} = Explain.explain(knowledge, "book", {:alpha})
+    assert tree.grounds == [{"trade", {:t1, :alpha}}]
+  end
+
   defp nodes(:base_fact), do: []
 
   defp nodes(%Explain.Node{children: children} = node) do

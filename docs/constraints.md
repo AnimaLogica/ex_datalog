@@ -23,8 +23,12 @@ before evaluation. The `result` field is `nil`.
 ### Arithmetic Constraints
 
 Arithmetic constraints **bind** a result variable. `left` and `right` must be
-bound; after evaluation, `result` is added to the binding environment. All
-arithmetic is integer-only. Division by zero filters the binding.
+bound; after evaluation, `result` is added to the binding environment. Integer
+arithmetic stays as in v0.6, including integer division. Mixed integer and
+Decimal arithmetic promotes the integer. Add, subtract, and multiply of
+Decimals are exact. Division uses the evaluation Decimal context. Division by
+zero filters the binding. If the result variable is already bound, the
+computed value is an equality check and does not overwrite the binding.
 
 | Constructor | Meaning |
 |---|---|

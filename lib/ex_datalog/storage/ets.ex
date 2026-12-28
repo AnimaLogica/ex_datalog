@@ -6,8 +6,8 @@ defmodule ExDatalog.Storage.ETS do
 
   This backend stores facts in ETS tables (one per relation), providing
   off-heap storage that reduces GC pressure for large fact sets (>100K tuples)
-  and enables concurrent read access. Tables are named `ex_datalog_<relation>`
-  for observability in `:observer` and `iex`.
+  and enables concurrent read access. Tables are unnamed, so a new relation
+  name does not create an atom.
 
   ## Key design: wrapped tuples
 
@@ -99,19 +99,22 @@ defmodule ExDatalog.Storage.ETS do
       read_concurrency: read_concurrency
     ]
 
-    tables =
-      schemas
-      |> Map.keys()
-      |> Map.new(fn name ->
-        table_opts = [
-          :set,
-          access,
-          read_concurrency: read_concurrency,
-          write_concurrency: write_concurrency
-        ]
+    table_opts = [
+      :set,
+      access,
+      read_concurrency: read_concurrency,
+      write_concurrency: write_concurrency
+    ]
 
-        ref = :ets.new(String.to_atom("ex_datalog_#{name}"), table_opts)
-        {name, ref}
+    tables =
+      Enum.reduce(schemas, %{}, fn {name, _schema}, acc ->
+        try do
+          Map.put(acc, name, :ets.new(:ex_datalog, table_opts))
+        rescue
+          exception ->
+            Enum.each(acc, fn {_rel, ref} -> :ets.delete(ref) end)
+            reraise exception, __STACKTRACE__
+        end
       end)
 
     %__MODULE__{tables: tables, schemas: schemas, indexes: %{}, options: options}
@@ -273,7 +276,7 @@ defmodule ExDatalog.Storage.ETS do
     case Map.fetch(tables, relation) do
       {:ok, ref} ->
         index_data = build_index_from_table(ref, columns)
-        index_ref = :ets.new(String.to_atom("ex_datalog_idx_#{relation}"), [:set, :private])
+        index_ref = :ets.new(:ex_datalog_idx, [:set, :private])
 
         Enum.each(index_data, fn {key, tuples_set} ->
           :ets.insert(index_ref, {key, tuples_set})
@@ -432,7 +435,7 @@ defmodule ExDatalog.Storage.ETS do
     case Map.fetch(tables, relation) do
       {:ok, ref} ->
         index_data = build_index_from_table(ref, columns)
-        new_ref = :ets.new(String.to_atom("ex_datalog_idx_#{relation}"), [:set, :private])
+        new_ref = :ets.new(:ex_datalog_idx, [:set, :private])
         Enum.each(index_data, fn {k, tuples} -> :ets.insert(new_ref, {k, tuples}) end)
         {new_ref, Map.put(indexes, key, new_ref)}
 

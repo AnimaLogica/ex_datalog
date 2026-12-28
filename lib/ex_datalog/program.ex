@@ -106,7 +106,7 @@ defmodule ExDatalog.Program do
   alias ExDatalog.{Atom, Constraint, Rule, Term}
 
   @type relation_name :: String.t()
-  @type ir_type :: :integer | :string | :atom | :any
+  @type ir_type :: ExDatalog.Value.type_name()
   @type relation_schema :: %{arity: non_neg_integer(), types: [ir_type()]}
   @type fact_values :: [Term.value()]
 
@@ -174,15 +174,32 @@ defmodule ExDatalog.Program do
   end
 
   def add_relation(%__MODULE__{relations: rels} = program, name, types) do
-    if Map.has_key?(rels, name) do
-      {:error, "relation #{inspect(name)} already defined"}
-    else
-      schema = %{arity: length(types), types: types}
-      %__MODULE__{program | relations: Map.put(rels, name, schema)}
+    cond do
+      is_binary(name) and String.starts_with?(name, "__") ->
+        {:error, "relation #{inspect(name)} uses a reserved prefix"}
+
+      Map.has_key?(rels, name) ->
+        {:error, "relation #{inspect(name)} already defined"}
+
+      Enum.any?(types, &(not ExDatalog.Value.valid_type?(&1))) ->
+        bad = Enum.find(types, &(not ExDatalog.Value.valid_type?(&1)))
+        {:error, "relation #{inspect(name)} has invalid type #{inspect(bad)}"}
+
+      true ->
+        schema = %{arity: length(types), types: types}
+        %__MODULE__{program | relations: Map.put(rels, name, schema)}
     end
   end
 
   def add_relation({:error, _} = err, _name, _types), do: err
+
+  @doc false
+  def add_internal_relation(%__MODULE__{relations: rels} = program, name, types) do
+    schema = %{arity: length(types), types: types}
+    %__MODULE__{program | relations: Map.put(rels, name, schema)}
+  end
+
+  def add_internal_relation({:error, _} = err, _name, _types), do: err
 
   @doc """
   Adds a ground fact to the program.
@@ -217,13 +234,23 @@ defmodule ExDatalog.Program do
   def add_fact(%__MODULE__{relations: rels} = program, relation, values)
       when is_binary(relation) and is_list(values) do
     with :ok <- validate_fact_values(values),
-         {:ok, %{arity: arity}} <- Map.fetch(rels, relation) do
-      if length(values) != arity do
-        {:error,
-         "arity mismatch for relation #{inspect(relation)}: " <>
-           "expected #{arity} values, got #{length(values)}"}
-      else
-        %__MODULE__{program | facts: [{relation, values} | program.facts]}
+         {:ok, %{arity: arity, types: types}} <- Map.fetch(rels, relation) do
+      cond do
+        length(values) != arity ->
+          {:error,
+           "arity mismatch for relation #{inspect(relation)}: " <>
+             "expected #{arity} values, got #{length(values)}"}
+
+        type_error = fact_type_error(relation, values, types) ->
+          {:error, type_error}
+
+        true ->
+          try do
+            values = Enum.map(values, &ExDatalog.Value.canonical/1)
+            %__MODULE__{program | facts: [{relation, values} | program.facts]}
+          rescue
+            e in ArgumentError -> {:error, Exception.message(e)}
+          end
       end
     else
       :error ->
@@ -294,7 +321,10 @@ defmodule ExDatalog.Program do
       iex> Knowledge.get(knowledge, "edge") |> MapSet.to_list()
       [{:a, :b}]
   """
-  @spec materialize(t(), keyword()) :: {:ok, ExDatalog.Knowledge.t()} | {:error, term()}
+  @spec materialize(t(), keyword()) ::
+          {:ok, ExDatalog.Knowledge.t()}
+          | {:partial, ExDatalog.Knowledge.t(), ExDatalog.EvaluationError.t()}
+          | {:error, term()}
   def materialize(program, opts \\ [])
 
   def materialize(%__MODULE__{} = program, opts) do
@@ -522,8 +552,19 @@ defmodule ExDatalog.Program do
     end
   end
 
-  defp valid_fact_value?(v) when is_integer(v), do: true
-  defp valid_fact_value?(v) when is_binary(v), do: true
-  defp valid_fact_value?(v) when is_atom(v), do: true
-  defp valid_fact_value?(_), do: false
+  defp valid_fact_value?(v), do: ExDatalog.Value.supported_ground?(v) and not is_list(v)
+
+  defp fact_type_error(relation, values, types) do
+    values
+    |> Enum.zip(types)
+    |> Enum.with_index()
+    |> Enum.find_value(fn {{value, type}, idx} ->
+      if ExDatalog.Value.matches_type?(value, type) do
+        nil
+      else
+        "relation #{inspect(relation)} column #{idx}: expected #{inspect(type)}, " <>
+          "got #{inspect(ExDatalog.Value.type_of(value))} (#{inspect(value)})"
+      end
+    end)
+  end
 end

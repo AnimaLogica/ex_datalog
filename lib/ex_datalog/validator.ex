@@ -57,10 +57,13 @@ defmodule ExDatalog.Validator do
 
     errors =
       []
+      |> check_relation_types(normalized)
       |> check_facts(normalized)
       |> check_rules(normalized)
+      |> check_rule_types(normalized)
       |> check_safety(normalized)
       |> check_stratification(normalized)
+      |> check_aggregate_stratification(normalized)
 
     case errors do
       [] -> {:ok, program}
@@ -70,6 +73,12 @@ defmodule ExDatalog.Validator do
 
   # --- Phase 1: Structural checks ---
 
+  defp check_relation_types(errors, %Program{relations: rels}) do
+    Enum.reduce(rels, errors, fn {name, %{types: types}}, acc ->
+      Enum.reduce(types, acc, &maybe_invalid_type(&2, name, &1))
+    end)
+  end
+
   defp check_facts(errors, %Program{facts: facts, relations: rels}) do
     facts
     |> Enum.with_index()
@@ -77,7 +86,21 @@ defmodule ExDatalog.Validator do
       acc
       |> check_fact_undefined_relation(relation, rels, idx)
       |> check_fact_arity(relation, values, rels, idx)
+      |> check_fact_types(relation, values, rels, idx)
     end)
+  end
+
+  defp check_fact_types(errors, relation, values, rels, idx) do
+    case Map.fetch(rels, relation) do
+      {:ok, %{types: types}} when length(values) == length(types) ->
+        values
+        |> Enum.zip(types)
+        |> Enum.with_index()
+        |> Enum.reduce(errors, &maybe_fact_type_error(&1, &2, relation, idx))
+
+      _ ->
+        errors
+    end
   end
 
   defp check_fact_undefined_relation(errors, relation, rels, idx) do
@@ -232,6 +255,114 @@ defmodule ExDatalog.Validator do
     end)
   end
 
+  defp check_rule_types(errors, %Program{rules: rules, relations: rels}) do
+    rules
+    |> Enum.with_index()
+    |> Enum.reduce(errors, fn {rule, idx}, acc ->
+      acc
+      |> check_atom_types(rule.head, rels, %{rule_index: idx, position: :head})
+      |> check_body_types(rule.body, rels, idx)
+      |> check_variable_types(rule, rels, idx)
+    end)
+  end
+
+  defp check_body_types(errors, body, rels, idx) do
+    body
+    |> Enum.with_index()
+    |> Enum.reduce(errors, fn
+      {{:positive, atom}, body_idx}, acc ->
+        check_atom_types(acc, atom, rels, %{rule_index: idx, position: {:body, body_idx}})
+
+      {{:negative, atom}, body_idx}, acc ->
+        check_atom_types(acc, atom, rels, %{rule_index: idx, position: {:body, body_idx}})
+
+      {_other, _body_idx}, acc ->
+        acc
+    end)
+  end
+
+  defp check_atom_types(errors, %Atom{relation: rel, terms: terms}, rels, context) do
+    case Map.fetch(rels, rel) do
+      {:ok, %{types: types}} when length(terms) == length(types) ->
+        terms
+        |> Enum.zip(types)
+        |> Enum.with_index()
+        |> Enum.reduce(errors, fn {{term, type}, col}, acc ->
+          check_term_type(acc, term, type, rel, col, context)
+        end)
+
+      _ ->
+        errors
+    end
+  end
+
+  defp check_term_type(errors, {:const, value}, type, rel, col, context) do
+    if not is_list(value) and ExDatalog.Value.matches_type?(value, type) do
+      errors
+    else
+      [
+        Error.new(
+          :type_mismatch,
+          Map.merge(context, %{
+            relation: rel,
+            column: col,
+            expected: type,
+            actual: ExDatalog.Value.type_of(value)
+          }),
+          "#{location(context)} relation #{inspect(rel)} column #{col}: " <>
+            "expected #{inspect(type)}, got #{inspect(ExDatalog.Value.type_of(value))}"
+        )
+        | errors
+      ]
+    end
+  end
+
+  defp check_term_type(errors, _term, _type, _rel, _col, _context), do: errors
+
+  defp check_variable_types(errors, %Rule{head: head, body: body}, rels, idx) do
+    occurrences =
+      atom_var_types(head, rels) ++
+        Enum.flat_map(body, fn
+          {:positive, atom} -> atom_var_types(atom, rels)
+          {:negative, atom} -> atom_var_types(atom, rels)
+          _ -> []
+        end)
+
+    occurrences
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.reduce(errors, fn {var, types}, acc ->
+      concrete = types |> Enum.reject(&(&1 == :any)) |> Enum.uniq()
+
+      if length(concrete) > 1 do
+        [
+          Error.new(
+            :type_mismatch,
+            %{rule_index: idx, variable: var, types: concrete},
+            "rule #{idx} variable #{var} has conflicting types #{inspect(concrete)}"
+          )
+          | acc
+        ]
+      else
+        acc
+      end
+    end)
+  end
+
+  defp atom_var_types(%Atom{relation: rel, terms: terms}, rels) do
+    case Map.fetch(rels, rel) do
+      {:ok, %{types: types}} when length(terms) == length(types) ->
+        terms
+        |> Enum.zip(types)
+        |> Enum.flat_map(fn
+          {{:var, name}, type} -> [{name, type}]
+          _ -> []
+        end)
+
+      _ ->
+        []
+    end
+  end
+
   # --- Phase 2: Semantic checks ---
 
   defp check_safety(errors, %Program{rules: []}) do
@@ -253,7 +384,90 @@ defmodule ExDatalog.Validator do
     end
   end
 
+  defp check_aggregate_stratification(errors, %Program{rules: []}), do: errors
+
+  defp check_aggregate_stratification(errors, %Program{} = program) do
+    strata = Stratification.assign_strata(program)
+
+    program.rules
+    |> Enum.with_index()
+    |> Enum.reduce(errors, &maybe_unstratified_aggregate(&1, &2, strata))
+  end
+
+  defp maybe_unstratified_aggregate({rule, idx}, acc, strata) do
+    if Rule.has_aggregates?(rule) and unstratified_aggregate?(rule, strata) do
+      [
+        Error.new(
+          :unstratified_aggregate,
+          %{rule_index: idx, relation: rule.head.relation},
+          "rule #{idx}: aggregate over a relation that is not in a strictly lower stratum"
+        )
+        | acc
+      ]
+    else
+      acc
+    end
+  end
+
+  defp unstratified_aggregate?(rule, strata) do
+    head_stratum = Map.get(strata, rule.head.relation, 0)
+
+    Enum.any?(rule.body, fn
+      {:positive, %Atom{relation: rel}} ->
+        rel != rule.head.relation and Map.get(strata, rel, 0) >= head_stratum
+
+      _ ->
+        false
+    end)
+  end
+
   # --- Helpers ---
+
+  defp maybe_invalid_type(errors, name, type) do
+    if ExDatalog.Value.valid_type?(type) do
+      errors
+    else
+      invalid_type_error(errors, name, type)
+    end
+  end
+
+  defp invalid_type_error(errors, name, type) do
+    [
+      Error.new(
+        :invalid_type,
+        %{relation: name, type: type},
+        "relation #{inspect(name)} has invalid type #{inspect(type)}"
+      )
+      | errors
+    ]
+  end
+
+  defp maybe_fact_type_error({{value, type}, col}, acc, relation, idx) do
+    if typed_fact_value?(value, type) do
+      acc
+    else
+      [
+        Error.new(
+          :type_mismatch,
+          %{
+            relation: relation,
+            column: col,
+            expected: type,
+            actual: ExDatalog.Value.type_of(value),
+            fact_index: idx
+          },
+          "fact at index #{idx} for relation #{inspect(relation)} column #{col}: " <>
+            "expected #{inspect(type)}, got #{inspect(ExDatalog.Value.type_of(value))}"
+        )
+        | acc
+      ]
+    end
+  end
+
+  defp typed_fact_value?(value, type) do
+    ExDatalog.Value.supported_ground?(value) and not is_list(value) and
+      ExDatalog.Value.matches_type?(value, type)
+  end
 
   defp location(%{rule_index: ri, position: :head}), do: "rule #{ri} head"
 

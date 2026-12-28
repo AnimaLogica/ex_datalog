@@ -35,11 +35,12 @@ defmodule ExDatalog.Rule do
   @type t :: %__MODULE__{
           head: Atom.t(),
           body: [literal()],
-          constraints: [Constraint.t()]
+          constraints: [Constraint.t()],
+          group_by: [String.t()] | nil
         }
 
   @enforce_keys [:head]
-  defstruct [:head, body: [], constraints: []]
+  defstruct [:head, body: [], constraints: [], group_by: nil]
 
   @doc """
   Constructs a new rule with a head atom and body literals.

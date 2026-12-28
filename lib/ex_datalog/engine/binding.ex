@@ -185,8 +185,6 @@ defmodule ExDatalog.Engine.Binding do
       :alice
 
   """
-  @spec ir_value_to_native(IR.ir_value()) :: term()
-  def ir_value_to_native({:int, n}), do: n
-  def ir_value_to_native({:str, s}), do: s
-  def ir_value_to_native({:atom, a}), do: a
+  @spec ir_value_to_native(IR.ir_value()) :: ExDatalog.Value.native()
+  def ir_value_to_native(value), do: ExDatalog.Value.from_ir(value)
 end

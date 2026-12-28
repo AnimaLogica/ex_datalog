@@ -5,6 +5,52 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.7.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.7.0) (2026-12-28)
+
+### Changed (breaking)
+
+- Incomplete evaluation fails closed. A timeout or iteration limit returns
+  `{:error, error}` unless `on_incomplete: :partial` is set.
+- Declared column types are enforced. Invalid type names and mismatched
+  facts are validation errors.
+- A callback raise, timeout, or invalid result is an error by default.
+  `callback_error: :filter` restores the v0.6 filter behavior.
+- An already-bound arithmetic or callback result is an equality check.
+- Unknown `materialize/2` options are errors. Use `max_iterations`.
+- Integer `1`, float `1.0`, and Decimal `1` are distinct. Decimal is a
+  required dependency.
+
+### Added
+
+- Decimal terms, `decimal("10.00")` DSL literals, and mixed integer/Decimal
+  arithmetic.
+- Multiple aggregates per rule, `avg`, `count_distinct`, and `group_by`.
+- Parameterized conjunctive queries: `ExDatalog.Query`, `ExDatalog.query/4`,
+  and schema `query/3`.
+- Positions and P&L Livebook and golden fixture.
+- Migration guide `docs/migration_v0.7.md`.
+
+### Fixed
+
+- Magic-set wrong answers on mutual recursion and unbound demand now fall
+  back to ordinary evaluation.
+- Zero-positive-body rules derive on an empty delta.
+- `max_iterations` counts productive iterations.
+- Provenance records ground tuples for wildcard body atoms.
+- Compiled `IR.Stratum.rule_ids` match compiled rule ids.
+- Issue #163: query metadata types are documented.
+
+### Deferred
+
+- `:boolean`, `:date`, `:datetime`, `:float`, and `import_rules` move to
+  v0.7.1.
+- Abduction is a time-boxed spike, not a public API.
+
+### Changed
+
+- Version bumped from 0.6.0 to 0.7.0.
+- Suite: 1,103 passed (939 tests, 152 doctests, 12 properties).
+
 ## [v0.6.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.6.0) (2026-12-08)
 
 ### Changed (breaking)

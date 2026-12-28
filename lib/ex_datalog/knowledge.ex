@@ -26,9 +26,11 @@ defmodule ExDatalog.Knowledge do
   - `:timeout` — evaluation stopped because `timeout_ms` elapsed; the
     knowledge base may be incomplete.
 
-  Callers **must** check `stats.termination` to distinguish a complete result
-  from a truncated one. Returning `{:ok, knowledge}` does not guarantee the
-  fixpoint was reached.
+  A complete materialization returns `{:ok, knowledge}` with
+  `stats.termination == :fixpoint`. An incomplete evaluation fails closed
+  with `{:error, error}` unless the caller passes `on_incomplete: :partial`,
+  which returns `{:partial, knowledge, error}` and sets
+  `stats.completeness` to `:partial`.
 
   ## Access functions
 
@@ -58,6 +60,7 @@ defmodule ExDatalog.Knowledge do
   @type termination :: :fixpoint | :iteration_limit | :timeout
 
   @type stats :: %{
+          optional(atom()) => term(),
           iterations: non_neg_integer(),
           duration_us: non_neg_integer(),
           relation_sizes: %{String.t() => non_neg_integer()},
@@ -71,7 +74,7 @@ defmodule ExDatalog.Knowledge do
           provenance: provenance() | nil
         }
 
-  defstruct [:relations, :stats, provenance: nil]
+  defstruct [:relations, :stats, provenance: nil, schemas: %{}]
 
   @doc """
   Returns all tuples for a relation as a MapSet.
@@ -140,7 +143,12 @@ defmodule ExDatalog.Knowledge do
 
   """
   @spec relations(t()) :: [String.t()]
-  def relations(%__MODULE__{relations: rels}), do: Map.keys(rels) |> Enum.sort()
+  def relations(%__MODULE__{relations: rels}) do
+    rels
+    |> Map.keys()
+    |> Enum.reject(&String.starts_with?(&1, "__"))
+    |> Enum.sort()
+  end
 
   defp matches_pattern?(tuple, pattern) do
     size = tuple_size(tuple)
@@ -153,7 +161,7 @@ defmodule ExDatalog.Knowledge do
       |> Enum.with_index()
       |> Enum.all?(fn
         {:_, _idx} -> true
-        {val, idx} -> elem(tuple, idx) == val
+        {val, idx} -> ExDatalog.Value.equal?(elem(tuple, idx), val)
       end)
     end
   end
