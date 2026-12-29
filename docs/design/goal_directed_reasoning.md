@@ -66,7 +66,14 @@ They are not treated as proof that a goal is impossible.
 
 ## v0.7.1 handoff
 
-A production bounded `abduce` / `why_not` API belongs in v0.7.1: prepared
-rule indexes, certified completeness flags, and a documented result type.
-v0.8 can add tabling and measured search. v0.9 can add acquisition
-sessions. This release does not ship those APIs.
+A production bounded `abduce` / `why_not` API belongs in v0.7.1: missing
+facts, alternative hypotheses, and minimal explanations, with certified
+completeness flags and a documented result type. Later releases build on it:
+
+- v0.8.0 adds prepared programs, indexed joins, and reverse rule indexes.
+- v0.8.1 adds tabled backward search, memoization, and search pruning.
+- v0.9.0 adds incremental evaluation, retraction, and subscriptions.
+- v0.9.1 adds question ranking, conversational sessions, and hypothesis
+  invalidation.
+
+This release does not ship those APIs.

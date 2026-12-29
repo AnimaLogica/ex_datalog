@@ -585,6 +585,8 @@ The following references are highly recommended for understanding both the theor
 
 ## Roadmap
 
+### Released
+
 | Version | Description |
 |---|---|
 | v0.3.0 | Tuple shorthand for rules (`add_rule/3`, `add_rule/4`), `Term.from/1`, `ExDatalog.Atom.from_tuple/1`, `Constraint.from_tuple/1`; renamed `Result` → `Knowledge`, `query` → `materialize` |
@@ -592,8 +594,23 @@ The following references are highly recommended for understanding both the theor
 | v0.4.1 | DSL review fixes: correct uppercase-variable docs, clean aggregate error, query/find validation, unified `DSL.CompileError`, 792 tests |
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
 | v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
-| v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, P&L Livebook; 1,306 tests |
-| v1.0.0 | Stable public API, hardened production semantics |
+| v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, abduction feasibility prototype (not a public API), P&L Livebook; 1,339 tests |
+
+### Planned
+
+Each release has one theme. Scope may change before a release ships.
+
+| Version | Theme | Goal-directed reasoning additions |
+|---|---|---|
+| v0.7.1 | Abductive Reasoning | Missing facts, alternative hypotheses, minimal explanations |
+| v0.8.0 | Performance and Planning | Prepared programs, indexed joins, reverse rule indexes |
+| v0.8.1 | Efficient Goal-directed Reasoning | Tabled backward search, memoization, search pruning |
+| v0.9.0 | Living Knowledge | Incremental evaluation, retraction, subscriptions |
+| v0.9.1 | Active Knowledge Acquisition | Question ranking, conversational sessions, hypothesis invalidation |
+| v1.0.0 | Production Reasoning | Stable APIs, correctness guarantees, bounded execution |
+
+v0.7.1 also carries the work deferred from v0.7.0: the `:boolean`, `:date`,
+`:datetime`, and `:float` types, and `import_rules`.
 
 ## License
 
