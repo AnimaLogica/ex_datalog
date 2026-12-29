@@ -39,6 +39,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Provenance records ground tuples for wildcard body atoms.
 - Compiled `IR.Stratum.rule_ids` match compiled rule ids.
 - Issue #163: query metadata types are documented.
+- The README aggregate and callback examples run as written, and tests now
+  run them directly from the README. Thanks to
+  [@PHJ2000](https://github.com/PHJ2000)
+  ([#222](https://github.com/AnimaLogica/ex_datalog/pull/222)).
 
 ### Deferred
 
