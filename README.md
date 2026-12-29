@@ -256,13 +256,13 @@ defmodule DeptStats do
   fact(emp(:carol, :sales))
 
   rule dept_count(D, N) do
-    emp(_, D)
+    emp(E, D)
     count(E, N)
   end
 end
 
 {:ok, k} = DeptStats.materialize()
-Knowledge.get(k, "dept_count")
+ExDatalog.Knowledge.get(k, "dept_count")
 #=> MapSet.new([{:eng, 2}, {:sales, 1}])
 ```
 
@@ -299,7 +299,7 @@ defmodule AgeChecker do
 end
 
 {:ok, k} = Gated.materialize()
-Knowledge.get(k, "active_user")
+ExDatalog.Knowledge.get(k, "active_user")
 #=> MapSet.new([{:alice}])
 ```
 
