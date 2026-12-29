@@ -262,33 +262,184 @@ defmodule ExDatalog.Validator.Safety do
   end
 
   # Aggregate-specific safety:
-  #   1. At most one aggregate per rule (initial v0.5.0 scope).
-  #   2. An aggregate may not appear in a self-recursive rule (aggregates are
+  #   1. An aggregate may not appear in a self-recursive rule (aggregates are
   #      non-monotone and must be stratified above their inputs).
-  #   3. The aggregate result variable must appear in the rule head, otherwise
+  #   2. The aggregate result variable must appear in the rule head, otherwise
   #      the computed value is silently discarded during projection.
+  #   3. Aggregate outputs, dependencies, and group_by are checked separately.
   defp check_aggregates(errors, %Rule{} = rule, rule_index) do
     aggregates = Rule.aggregate_constraints(rule)
 
     errors
-    |> check_single_aggregate(aggregates, rule, rule_index)
     |> check_aggregate_not_recursive(aggregates, rule, rule_index)
     |> check_aggregate_result_in_head(aggregates, rule, rule_index)
+    |> check_aggregate_outputs(aggregates, rule, rule_index)
+    |> check_aggregate_dependencies(aggregates, rule, rule_index)
+    |> check_group_by(aggregates, rule, rule_index)
   end
 
-  defp check_single_aggregate(errors, aggregates, _rule, rule_index) do
-    if length(aggregates) > 1 do
+  defp check_aggregate_outputs(errors, aggregates, %Rule{} = rule, rule_index) do
+    body_vars = positive_body_variables(rule) ++ callback_result_variables(rule)
+    result_vars = Enum.map(aggregates, &Constraint.result_variable/1)
+
+    errors =
+      Enum.reduce(aggregates, errors, fn agg, acc ->
+        result = Constraint.result_variable(agg)
+
+        if result in body_vars do
+          [
+            Error.new(
+              :aggregate_output_bound,
+              %{rule_index: rule_index, variable: result},
+              "rule #{rule_index}: aggregate output #{result} is already bound"
+            )
+            | acc
+          ]
+        else
+          acc
+        end
+      end)
+
+    if length(result_vars) != length(Enum.uniq(result_vars)) do
       [
         Error.new(
-          :multiple_aggregates,
-          %{rule_index: rule_index, count: length(aggregates)},
-          "rule #{rule_index}: a rule may contain at most one aggregate " <>
-            "(found #{length(aggregates)}); split into separate rules"
+          :aggregate_output_bound,
+          %{rule_index: rule_index},
+          "rule #{rule_index}: aggregate outputs must be distinct"
         )
         | errors
       ]
     else
       errors
+    end
+  end
+
+  defp check_aggregate_dependencies(errors, [], _rule, _rule_index), do: errors
+
+  defp check_aggregate_dependencies(errors, aggregates, %Rule{} = rule, rule_index) do
+    result_vars = MapSet.new(Enum.map(aggregates, &Constraint.result_variable/1))
+
+    errors =
+      Enum.reduce(Rule.non_aggregate_constraints(rule), errors, fn constraint, acc ->
+        used =
+          [constraint.left, constraint.right, constraint.result]
+          |> Enum.flat_map(fn
+            {:var, name} -> [name]
+            _ -> []
+          end)
+
+        if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
+          [
+            Error.new(
+              :aggregate_dependency,
+              %{rule_index: rule_index, op: constraint.op},
+              "rule #{rule_index}: constraint #{constraint.op} uses an aggregate output; " <>
+                "filter or compute in a second rule"
+            )
+            | acc
+          ]
+        else
+          acc
+        end
+      end)
+
+    errors =
+      Enum.reduce(rule.body, errors, fn
+        {:negative, %ExDatalog.Atom{terms: terms}}, acc ->
+          used = term_vars(terms)
+
+          if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
+            [
+              Error.new(
+                :aggregate_dependency,
+                %{rule_index: rule_index, polarity: :negative},
+                "rule #{rule_index}: negation uses an aggregate output; " <>
+                  "apply that filter in a second rule"
+              )
+              | acc
+            ]
+          else
+            acc
+          end
+
+        {:callback, callback}, acc ->
+          # A callback result that collides with an output is reported by
+          # `check_aggregate_outputs/4`.
+          used = ExDatalog.Callback.input_variables(callback)
+
+          if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
+            [
+              Error.new(
+                :aggregate_dependency,
+                %{rule_index: rule_index, callback: {callback.module, callback.function}},
+                "rule #{rule_index}: callback uses an aggregate output; " <>
+                  "apply that filter in a second rule"
+              )
+              | acc
+            ]
+          else
+            acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    errors
+  end
+
+  defp callback_result_variables(%Rule{body: body}) do
+    Enum.flat_map(body, fn
+      {:callback, callback} -> List.wrap(ExDatalog.Callback.result_variable(callback))
+      _ -> []
+    end)
+  end
+
+  defp term_vars(terms) do
+    Enum.flat_map(terms, fn
+      {:var, name} -> [name]
+      _ -> []
+    end)
+  end
+
+  defp check_group_by(errors, [], %Rule{group_by: vars}, rule_index) when is_list(vars) do
+    [
+      Error.new(
+        :invalid_group_by,
+        %{rule_index: rule_index, group_by: vars},
+        "rule #{rule_index}: group_by requires an aggregate"
+      )
+      | errors
+    ]
+  end
+
+  defp check_group_by(errors, [], _rule, _rule_index), do: errors
+  defp check_group_by(errors, _aggregates, %Rule{group_by: nil}, _rule_index), do: errors
+
+  defp check_group_by(errors, aggregates, %Rule{} = rule, rule_index) do
+    result_vars = Enum.map(aggregates, &Constraint.result_variable/1)
+
+    expected =
+      rule.head.terms
+      |> Enum.flat_map(fn
+        {:var, name} -> [name]
+        _ -> []
+      end)
+      |> Enum.reject(&(&1 in result_vars))
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    if Enum.sort(rule.group_by) == expected do
+      errors
+    else
+      [
+        Error.new(
+          :invalid_group_by,
+          %{rule_index: rule_index, group_by: rule.group_by, expected: expected},
+          "rule #{rule_index}: group_by must match the non-aggregate head variables"
+        )
+        | errors
+      ]
     end
   end
 

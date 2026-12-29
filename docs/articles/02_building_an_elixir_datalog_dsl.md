@@ -110,11 +110,10 @@ This means the DSL never evaluates `parent(X, Y)` as a function call. It parses 
 
 ## What the DSL Doesn't Do (Yet)
 
-The v0.4.0 DSL deliberately omits some features:
+This section describes v0.4.0 history. Current releases execute aggregates,
+check declarations at compile time, and support parameterized queries.
 
-- **Aggregates** — the syntax `rule employee_count(dept, agg(:count, emp))` is parsed but returns `%UnsupportedFeature{feature: :aggregates}`. Materializing such a program fails with a clear error.
 - **Query planning** — the `query` macro calls `Knowledge.match/3` on materialized knowledge. There's no query optimizer or cost model.
-- **Schema validation** — the DSL doesn't check at compile time that a `fact` references a declared relation, or that a `rule` head's arity matches its `relation` declaration. These checks happen at runtime through the builder API and `Validator`.
 
 The DSL's job in v0.4.0 is to make the common case ergonomic and readable. The builder API remains the fully-capable interface for dynamic program construction or features the DSL doesn't yet cover.
 

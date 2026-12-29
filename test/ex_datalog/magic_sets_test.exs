@@ -200,6 +200,11 @@ defmodule ExDatalog.MagicSetsTest do
 
       assert magic_rels != [],
              "expected magic-prefixed relations in stats, got: #{inspect(magic.stats.relation_sizes)}"
+
+      refute Enum.any?(Knowledge.relations(magic), &String.starts_with?(&1, "magic_"))
+
+      assert magic.stats.relation_sizes["ancestor"] ==
+               MapSet.size(Knowledge.get(magic, "ancestor"))
     end
 
     test "knowledge stats have no magic-prefixed relations for plain semi-naive" do

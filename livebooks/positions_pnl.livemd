@@ -1,0 +1,488 @@
+# Positions and P&L
+
+```elixir
+Mix.install([
+  {:ex_datalog, "~> 0.7.0"}
+])
+
+# Local checkout alternative:
+# Mix.install([{:ex_datalog, path: Path.expand("..", __DIR__), env: :prod}])
+```
+
+## Why this example
+
+Positions and P&L are a poor fit for insertion-order bookkeeping. Trades arrive
+as facts, lot matching is an explicit allocation, and every total is a derived
+relation. This notebook uses exact Decimal arithmetic, FIFO allocations supplied
+as facts, and one currency.
+
+Limits: long-only equities, one currency, no fees, no corporate actions, no
+incremental retraction, no FX conversion, no settlement calendar, no tax-lot
+accounting, and no accounting policy beyond the supplied FIFO allocations. A
+corrected trade is a new snapshot.
+
+## Rules
+
+The schema and rules are defined in the next cell. Tests load the same module
+from `examples/positions_pnl.ex`. Buys and sells are projected from trades.
+Remaining lots subtract allocated quantity. Realized P&L is allocated quantity
+times sell price minus buy price. A missing mark produces `unpriced/2` rather
+than a zero valuation.
+
+```elixir
+defmodule PositionsPnL.Rules do
+  use ExDatalog.Schema
+
+  relation :trade do
+    field(:trade_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:side, :atom)
+    field(:quantity, :decimal)
+    field(:price, :decimal)
+    field(:sequence, :integer)
+  end
+
+  relation :mark do
+    field(:instrument, :atom)
+    field(:price, :decimal)
+  end
+
+  relation :lot_allocation do
+    field(:sell_id, :atom)
+    field(:buy_id, :atom)
+    field(:quantity, :decimal)
+  end
+
+  relation :buy do
+    field(:trade_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:quantity, :decimal)
+    field(:price, :decimal)
+  end
+
+  relation :sell do
+    field(:trade_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:quantity, :decimal)
+    field(:price, :decimal)
+  end
+
+  relation :instrument_key do
+    field(:book, :atom)
+    field(:instrument, :atom)
+  end
+
+  relation :allocated_buy do
+    field(:buy_id, :atom)
+  end
+
+  relation :allocated_qty do
+    field(:buy_id, :atom)
+    field(:quantity, :decimal)
+  end
+
+  relation :remaining_lot do
+    field(:buy_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:quantity, :decimal)
+    field(:price, :decimal)
+  end
+
+  relation :realized_contrib do
+    field(:sell_id, :atom)
+    field(:buy_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:pnl, :decimal)
+  end
+
+  relation :realized_any do
+    field(:book, :atom)
+    field(:instrument, :atom)
+  end
+
+  relation :realized_pnl do
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:pnl, :decimal)
+  end
+
+  relation :remaining_any do
+    field(:book, :atom)
+    field(:instrument, :atom)
+  end
+
+  relation :position do
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:quantity, :decimal)
+  end
+
+  relation :lot_cost do
+    field(:buy_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:cost, :decimal)
+  end
+
+  relation :remaining_cost do
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:cost, :decimal)
+  end
+
+  relation :unpriced do
+    field(:book, :atom)
+    field(:instrument, :atom)
+  end
+
+  relation :market_value do
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:value, :decimal)
+  end
+
+  relation :unrealized_contrib do
+    field(:buy_id, :atom)
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:pnl, :decimal)
+  end
+
+  relation :unrealized_pnl do
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:pnl, :decimal)
+  end
+
+  relation :instrument_pnl do
+    field(:book, :atom)
+    field(:instrument, :atom)
+    field(:position, :decimal)
+    field(:remaining_cost, :decimal)
+    field(:market_value, :decimal)
+    field(:realized, :decimal)
+    field(:unrealized, :decimal)
+    field(:total, :decimal)
+  end
+
+  relation :book_complete do
+    field(:book, :atom)
+  end
+
+  relation :book_pnl do
+    field(:book, :atom)
+    field(:total, :decimal)
+  end
+
+  rule buy(Id, Book, Inst, Qty, Price) do
+    trade(Id, Book, Inst, :buy, Qty, Price, _)
+  end
+
+  rule sell(Id, Book, Inst, Qty, Price) do
+    trade(Id, Book, Inst, :sell, Qty, Price, _)
+  end
+
+  rule instrument_key(Book, Inst) do
+    trade(_, Book, Inst, _, _, _, _)
+  end
+
+  rule allocated_buy(BuyId) do
+    lot_allocation(_, BuyId, _)
+  end
+
+  rule allocated_qty(BuyId, Total) do
+    lot_allocation(_, BuyId, Qty)
+    sum(Qty, Total)
+  end
+
+  rule remaining_lot(BuyId, Book, Inst, Qty, Price) do
+    buy(BuyId, Book, Inst, Qty, Price)
+    not_(allocated_buy(BuyId))
+  end
+
+  rule remaining_lot(BuyId, Book, Inst, Rem, Price) do
+    buy(BuyId, Book, Inst, Qty, Price)
+    allocated_qty(BuyId, Alloc)
+    sub(Qty, Alloc, Rem)
+    gt(Rem, decimal("0"))
+  end
+
+  rule remaining_any(Book, Inst) do
+    remaining_lot(_, Book, Inst, _, _)
+  end
+
+  rule position(Book, Inst, Qty) do
+    remaining_lot(_, Book, Inst, Rem, _)
+    sum(Rem, Qty)
+  end
+
+  rule position(Book, Inst, decimal("0")) do
+    instrument_key(Book, Inst)
+    not_(remaining_any(Book, Inst))
+  end
+
+  rule lot_cost(BuyId, Book, Inst, Cost) do
+    remaining_lot(BuyId, Book, Inst, Qty, Price)
+    mul(Qty, Price, Cost)
+  end
+
+  rule remaining_cost(Book, Inst, Cost) do
+    lot_cost(_, Book, Inst, LotCost)
+    sum(LotCost, Cost)
+  end
+
+  rule remaining_cost(Book, Inst, decimal("0")) do
+    instrument_key(Book, Inst)
+    not_(remaining_any(Book, Inst))
+  end
+
+  rule realized_contrib(SellId, BuyId, Book, Inst, Pnl) do
+    lot_allocation(SellId, BuyId, Qty)
+    sell(SellId, Book, Inst, _, SellPrice)
+    buy(BuyId, Book, Inst, _, BuyPrice)
+    sub(SellPrice, BuyPrice, Diff)
+    mul(Qty, Diff, Pnl)
+  end
+
+  rule realized_any(Book, Inst) do
+    realized_contrib(_, _, Book, Inst, _)
+  end
+
+  rule realized_pnl(Book, Inst, Pnl) do
+    realized_contrib(_, _, Book, Inst, Contrib)
+    sum(Contrib, Pnl)
+  end
+
+  rule realized_pnl(Book, Inst, decimal("0")) do
+    instrument_key(Book, Inst)
+    not_(realized_any(Book, Inst))
+  end
+
+  rule unpriced(Book, Inst) do
+    remaining_any(Book, Inst)
+    not_(mark(Inst, _))
+  end
+
+  rule market_value(Book, Inst, Value) do
+    position(Book, Inst, Qty)
+    mark(Inst, Price)
+    mul(Qty, Price, Value)
+  end
+
+  rule market_value(Book, Inst, decimal("0")) do
+    instrument_key(Book, Inst)
+    not_(remaining_any(Book, Inst))
+  end
+
+  rule unrealized_contrib(BuyId, Book, Inst, Pnl) do
+    remaining_lot(BuyId, Book, Inst, Qty, CostPrice)
+    mark(Inst, Mark)
+    sub(Mark, CostPrice, Diff)
+    mul(Qty, Diff, Pnl)
+  end
+
+  rule unrealized_pnl(Book, Inst, Pnl) do
+    unrealized_contrib(_, Book, Inst, Contrib)
+    sum(Contrib, Pnl)
+  end
+
+  rule unrealized_pnl(Book, Inst, decimal("0")) do
+    instrument_key(Book, Inst)
+    not_(remaining_any(Book, Inst))
+  end
+
+  rule instrument_pnl(Book, Inst, Pos, Cost, Mkt, Realized, Unrealized, Total) do
+    position(Book, Inst, Pos)
+    remaining_cost(Book, Inst, Cost)
+    market_value(Book, Inst, Mkt)
+    realized_pnl(Book, Inst, Realized)
+    unrealized_pnl(Book, Inst, Unrealized)
+    add(Realized, Unrealized, Total)
+  end
+
+  rule book_complete(Book) do
+    instrument_key(Book, _)
+    not_(unpriced(Book, _))
+  end
+
+  rule book_pnl(Book, Total) do
+    book_complete(Book)
+    instrument_pnl(Book, _, _, _, _, _, _, InstTotal)
+    sum(InstTotal, Total)
+  end
+
+  query :positions_above, book: :atom, threshold: :decimal do
+    find(Inst, Qty, Total)
+
+    where do
+      instrument_pnl(Book, Inst, Qty, _, _, _, _, Total)
+      eq(Book, param(:book))
+      gt(Total, param(:threshold))
+    end
+  end
+end
+```
+
+Helpers for golden data, validation, and the independent reducer live in
+`examples/positions_pnl.ex`, which ships with the Hex package.
+
+```elixir
+Code.require_file(Path.expand("../examples/positions_pnl.ex", __DIR__))
+```
+
+## Inputs
+
+```elixir
+trades = PositionsPnL.golden_trades()
+marks = PositionsPnL.golden_marks()
+allocations = PositionsPnL.golden_allocations()
+:ok = elem(PositionsPnL.validate(trades, marks, allocations), 0)
+allocations == PositionsPnL.allocate_fifo(trades)
+```
+
+The golden allocations are T3 takes 100 from T1 and 20 from T2. The FIFO helper
+is tested separately; the Datalog rules consume the allocation facts and do not
+infer order from insertion.
+
+## Golden snapshot
+
+```elixir
+{:ok, knowledge} = PositionsPnL.materialize(trades, marks, allocations, explain: true)
+reference = PositionsPnL.reference(trades, marks, allocations)
+
+knowledge
+|> ExDatalog.Knowledge.get("instrument_pnl")
+|> Enum.sort()
+```
+
+Expected:
+
+| Book / instrument | Position | Remaining cost | Market value | Realized | Unrealized | Total |
+|---|---:|---:|---:|---:|---:|---:|
+| Alpha / XYZ | 30 | 360 | 420 | 560 | 60 | 620 |
+| Alpha / ABC | 10 | 200 | 180 | 0 | -20 | -20 |
+| Beta / XYZ | 5 | 55 | 70 | 0 | 15 | 15 |
+
+Alpha book total 600. Beta book total 15.
+
+Realized XYZ: `100 × (15 − 10) + 20 × (15 − 12) = 560`.
+Unrealized XYZ: `30 × (14 − 12) = 60`.
+
+```elixir
+PositionsPnL.book_totals(knowledge)
+reference.books
+```
+
+## Parameterized query
+
+```elixir
+PositionsPnL.Rules.query(:positions_above, knowledge, %{
+  book: :alpha,
+  threshold: Decimal.new("0")
+})
+```
+
+## Explanation
+
+```elixir
+ExDatalog.Explain.explain(
+  knowledge,
+  "realized_contrib",
+  {:t3, :t1, :alpha, :xyz, PositionsPnL.d("500")}
+)
+```
+
+The contribution keeps the buy and sell ids. Aggregate totals are summaries, not
+proofs of every witness row.
+
+## Mark change
+
+```elixir
+marks_13 = [{:xyz, Decimal.new("13.00")}, {:abc, Decimal.new("18.00")}]
+{:ok, marked} = PositionsPnL.materialize(trades, marks_13, allocations)
+PositionsPnL.book_totals(marked)
+```
+
+XYZ at 13: Alpha unrealized 10, Alpha total 570. Realized is unchanged.
+
+## Price correction
+
+A correction rebuilds the program from the corrected facts and rematerializes.
+There is no live incremental update.
+
+```elixir
+corrected =
+  Enum.map(trades, fn
+    {:t3, book, inst, side, qty, _price, seq} ->
+      {:t3, book, inst, side, qty, Decimal.new("14.50"), seq}
+
+    other ->
+      other
+  end)
+
+{:ok, corrected_knowledge} = PositionsPnL.materialize(corrected, marks, allocations)
+PositionsPnL.book_totals(corrected_knowledge)
+```
+
+Alpha book total becomes 540.
+
+## Close the remaining shares
+
+```elixir
+closed_trades =
+  trades ++ [{:t6, :alpha, :xyz, :sell, Decimal.new("30"), Decimal.new("14.00"), 6}]
+
+closed_allocations = allocations ++ [{:t6, :t2, Decimal.new("30")}]
+{:ok, closed} = PositionsPnL.materialize(closed_trades, marks, closed_allocations)
+
+closed
+|> ExDatalog.Knowledge.get("instrument_pnl")
+|> Enum.filter(fn {book, inst, _, _, _, _, _, _} -> {book, inst} == {:alpha, :xyz} end)
+```
+
+The closed position stays in the realized total. Alpha book total remains 600.
+
+## Missing mark
+
+```elixir
+{:ok, unpriced} = PositionsPnL.materialize(trades, [{:abc, Decimal.new("18.00")}], allocations)
+ExDatalog.Knowledge.get(unpriced, "unpriced")
+PositionsPnL.book_totals(unpriced)
+```
+
+A missing mark is an unpriced result. The affected book total is omitted rather
+than treated as complete.
+
+## Dependencies
+
+```mermaid
+flowchart TD
+  trade --> buy
+  trade --> sell
+  trade --> instrument_key
+  lot_allocation --> allocated_qty
+  buy --> remaining_lot
+  allocated_qty --> remaining_lot
+  remaining_lot --> position
+  remaining_lot --> remaining_cost
+  lot_allocation --> realized_contrib
+  remaining_lot --> unrealized_contrib
+  mark --> unrealized_contrib
+  mark --> market_value
+  realized_contrib --> realized_pnl
+  unrealized_contrib --> unrealized_pnl
+  position --> instrument_pnl
+  remaining_cost --> instrument_pnl
+  market_value --> instrument_pnl
+  realized_pnl --> instrument_pnl
+  unrealized_pnl --> instrument_pnl
+  instrument_pnl --> book_pnl
+```
+
+A later incremental engine could recompute only the lots and books touched by a
+changed trade or mark. This release rematerializes the snapshot.

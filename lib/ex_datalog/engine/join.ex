@@ -23,10 +23,13 @@ defmodule ExDatalog.Engine.Join do
   """
 
   alias ExDatalog.Engine.Binding
+  alias ExDatalog.Engine.Deadline
   alias ExDatalog.IR
 
   @type binding :: Binding.t()
   @type ir_term :: IR.ir_term()
+
+  @check_every 256
 
   @doc """
   Matches a storage tuple against a list of IR terms, extending the binding.
@@ -81,11 +84,12 @@ defmodule ExDatalog.Engine.Join do
     value = elem(tuple, idx)
 
     case Map.fetch(binding, name) do
-      {:ok, existing} when existing == value ->
-        match_at(rest, tuple, idx + 1, binding)
-
-      {:ok, _different} ->
-        :no_match
+      {:ok, existing} ->
+        if ExDatalog.Value.equal?(existing, value) do
+          match_at(rest, tuple, idx + 1, binding)
+        else
+          :no_match
+        end
 
       :error ->
         match_at(rest, tuple, idx + 1, Map.put(binding, name, value))
@@ -96,7 +100,7 @@ defmodule ExDatalog.Engine.Join do
     value = elem(tuple, idx)
     expected = Binding.ir_value_to_native(ir_value)
 
-    if value == expected do
+    if ExDatalog.Value.equal?(value, expected) do
       match_at(rest, tuple, idx + 1, binding)
     else
       :no_match
@@ -133,10 +137,27 @@ defmodule ExDatalog.Engine.Join do
   """
   @spec join([binding()], [ir_term()], [tuple()]) :: [binding()]
   def join(bindings, terms, tuples) do
-    for binding <- bindings,
-        tuple <- tuples,
-        {:ok, extended} <- [match_tuple(terms, tuple, binding)] do
-      extended
+    {joined, _left} =
+      Enum.reduce(bindings, {[], @check_every}, fn binding, {acc, left} ->
+        scan(tuples, terms, binding, acc, left)
+      end)
+
+    Enum.reverse(joined)
+  end
+
+  # Reads the clock once per `@check_every` tuples over the whole join, so one
+  # long scan is interrupted as readily as many short ones.
+  defp scan([], _terms, _binding, acc, left), do: {acc, left}
+
+  defp scan(tuples, terms, binding, acc, 0) do
+    Deadline.check!()
+    scan(tuples, terms, binding, acc, @check_every)
+  end
+
+  defp scan([tuple | rest], terms, binding, acc, left) do
+    case match_tuple(terms, tuple, binding) do
+      {:ok, extended} -> scan(rest, terms, binding, [extended | acc], left - 1)
+      :no_match -> scan(rest, terms, binding, acc, left - 1)
     end
   end
 

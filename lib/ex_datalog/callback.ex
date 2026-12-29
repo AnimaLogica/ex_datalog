@@ -22,29 +22,31 @@ defmodule ExDatalog.Callback do
   - **Deterministic** — the same arguments always produce the same result.
   - **Side-effect free** — no I/O, mutation, or messaging.
 
-  The engine enforces only timeout and exception isolation: a callback that
-  exceeds `callback_timeout_ms` (default 100ms) or raises is treated as a
-  filtered binding (the fact is not derived). Determinism and purity are
-  caller contracts, not enforced by the engine.
+  The engine enforces timeout and exception isolation: a callback that
+  exceeds `callback_timeout_ms` (default 100ms) or raises is an evaluation
+  error by default. Pass `callback_error: :filter` to restore the v0.6
+  behavior that drops the binding. Determinism and purity are caller
+  contracts, not enforced by the engine.
 
   ## Examples
 
       iex> alias ExDatalog.{Callback, Term}
       iex> Callback.new(String, :starts_with?, [Term.var("S"), Term.const("a")])
-      %ExDatalog.Callback{module: String, function: :starts_with?, args: [{:var, "S"}, {:const, "a"}], result: nil}
+      %ExDatalog.Callback{module: String, function: :starts_with?, args: [{:var, "S"}, {:const, "a"}], result: nil, arg_types: nil}
 
   """
 
   alias ExDatalog.Term
 
   @enforce_keys [:module, :function, :args]
-  defstruct [:module, :function, :args, :result]
+  defstruct [:module, :function, :args, :result, arg_types: nil]
 
   @type t :: %__MODULE__{
           module: module(),
           function: atom(),
           args: [Term.t()],
-          result: Term.t() | nil
+          result: Term.t() | nil,
+          arg_types: [ExDatalog.Value.type_name()] | nil
         }
 
   @doc """
@@ -57,11 +59,11 @@ defmodule ExDatalog.Callback do
 
       iex> alias ExDatalog.{Callback, Term}
       iex> Callback.new(MyMod, :adult?, [Term.var("Age")])
-      %ExDatalog.Callback{module: MyMod, function: :adult?, args: [{:var, "Age"}], result: nil}
+      %ExDatalog.Callback{module: MyMod, function: :adult?, args: [{:var, "Age"}], result: nil, arg_types: nil}
 
       iex> alias ExDatalog.{Callback, Term}
       iex> Callback.new(MyMod, :score, [Term.var("X")], Term.var("S"))
-      %ExDatalog.Callback{module: MyMod, function: :score, args: [{:var, "X"}], result: {:var, "S"}}
+      %ExDatalog.Callback{module: MyMod, function: :score, args: [{:var, "X"}], result: {:var, "S"}, arg_types: nil}
 
   """
   @spec new(module(), atom(), [Term.t()], Term.t() | nil) :: t()

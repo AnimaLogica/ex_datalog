@@ -64,3 +64,17 @@ jobs:
         run: mix coveralls.github --exclude integration
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Livebook cells
+        if: ${{ matrix.coverage }}
+        run: mix run scripts/run_livebooks.exs
+        env:
+          MIX_ENV: test
+
+      - name: Downstream schema docs
+        run: |
+          mix deps.get
+          (cd fixtures/schema_docs && MIX_ENV=dev mix deps.get)
+          mix test --only schema_docs
+        env:
+          MIX_ENV: test

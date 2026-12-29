@@ -1,7 +1,7 @@
 defmodule ExDatalog.MixProject do
   use Mix.Project
 
-  @version "0.6.0"
+  @version "0.7.0"
   @source_url "https://github.com/AnimaLogica/ex_datalog"
 
   def project do
@@ -56,8 +56,9 @@ defmodule ExDatalog.MixProject do
   defp deps do
     [
       {:telemetry, "~> 1.2"},
+      {:decimal, "~> 3.2"},
       # Dev + test tooling
-      {:ex_doc, "~> 0.34", only: :dev, runtime: false},
+      {:ex_doc, "~> 0.34", only: [:dev, :test], runtime: false},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:excoveralls, "~> 0.18", only: :test},
@@ -83,7 +84,8 @@ defmodule ExDatalog.MixProject do
         "deps.unlock --check-unused",
         "format"
       ],
-      verify: &verify/1
+      verify: &verify/1,
+      "test.ci": &verify/1
     ]
   end
 
@@ -100,7 +102,10 @@ defmodule ExDatalog.MixProject do
       licenses: ["MIT"],
       maintainers: ["Thanos Vassilakis"],
       links: %{"GitHub" => @source_url},
-      files: ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md docs)
+      files: ~w(lib .formatter.exs mix.exs README.md LICENSE CHANGELOG.md docs examples
+           livebooks/quickstart.livemd livebooks/examples.livemd
+           livebooks/ex_datalog_dsl.livemd livebooks/ex_datalog_v050.livemd
+           livebooks/positions_pnl.livemd)
     ]
   end
 
@@ -141,7 +146,13 @@ defmodule ExDatalog.MixProject do
          filename: "magic-sets-and-demand-driven-evaluation",
          title: "Magic Sets and Demand-Driven Evaluation"},
         {"docs/migration_v0.5.md", filename: "migration-v0-5", title: "Migration: v0.4 → v0.5"},
-        {"docs/migration_v0.6.md", filename: "migration-v0-6", title: "Migration: v0.5 → v0.6"}
+        {"docs/migration_v0.6.md", filename: "migration-v0-6", title: "Migration: v0.5 → v0.6"},
+        {"docs/migration_v0.7.md", filename: "migration-v0-7", title: "Migration: v0.6 → v0.7"},
+        {"livebooks/positions_pnl.livemd", filename: "positions-pnl", title: "Positions and P&L"},
+        {"docs/design/v0.7.0_decisions.md",
+         filename: "v0-7-0-decisions", title: "v0.7.0 decisions"},
+        {"docs/design/goal_directed_reasoning.md",
+         filename: "goal-directed-reasoning", title: "Goal-directed reasoning"}
       ],
       groups_for_modules: [
         "Program Builder": [
@@ -149,7 +160,10 @@ defmodule ExDatalog.MixProject do
           ExDatalog.Rule,
           ExDatalog.Atom,
           ExDatalog.Term,
-          ExDatalog.Constraint
+          ExDatalog.Constraint,
+          ExDatalog.Query,
+          ExDatalog.Value,
+          ExDatalog.EvaluationError
         ],
         Validation: [
           ExDatalog.Validator,
@@ -179,11 +193,9 @@ defmodule ExDatalog.MixProject do
 
   defp verify(_) do
     steps = [
-      # ["precommit", :dev],
       {"compile --warnings-as-errors", :dev},
       {"format --check-formatted", :dev},
       {"credo --strict", :dev},
-      # {"sobelow --config", :dev},
       {"dialyzer", :dev},
       {"test --cover", :test},
       {"docs --warnings-as-errors", :dev}

@@ -152,7 +152,7 @@ Supported constraint names in the DSL: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`,
 {:ok, knowledge} = FamilyRules.materialize()
 ```
 
-Both accept options: `FamilyRules.materialize(iteration_limit: 100)`
+Both accept options: `FamilyRules.materialize(max_iterations: 100)`
 
 ## Queries
 

@@ -100,8 +100,8 @@ defmodule ExDatalog.Integration.PortabilityTest do
 
   defp type_predicate_program do
     Program.new()
-    |> Program.add_relation("value", [:integer])
-    |> Program.add_relation("int_value", [:integer])
+    |> Program.add_relation("value", [:any])
+    |> Program.add_relation("int_value", [:any])
     |> Program.add_fact("value", [1])
     |> Program.add_fact("value", [2])
     |> Program.add_fact("value", [3])

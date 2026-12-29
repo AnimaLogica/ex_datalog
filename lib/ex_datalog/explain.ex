@@ -55,7 +55,16 @@ defmodule ExDatalog.Explain do
     """
 
     @enforce_keys [:fact, :children]
-    defstruct [:fact, :rule_id, :children, :id, cycle: false, missing: false, grounds: []]
+    defstruct [
+      :fact,
+      :rule_id,
+      :children,
+      :id,
+      cycle: false,
+      missing: false,
+      grounds: [],
+      aggregate: nil
+    ]
 
     @type t :: %__MODULE__{
             fact: tuple(),
@@ -64,7 +73,8 @@ defmodule ExDatalog.Explain do
             id: {String.t(), tuple()} | nil,
             cycle: boolean(),
             missing: boolean(),
-            grounds: [{String.t(), tuple()}]
+            grounds: [{String.t(), tuple()}],
+            aggregate: map() | nil
           }
   end
 
@@ -103,13 +113,19 @@ defmodule ExDatalog.Explain do
     {:error, :no_provenance}
   end
 
-  def explain(%Knowledge{provenance: provenance}, relation, tuple) do
+  def explain(%Knowledge{provenance: provenance} = knowledge, relation, tuple) do
     key = {relation, tuple}
+    internal = Map.get(knowledge, :internal_relations) || MapSet.new()
 
     case origin(provenance.fact_origins, key) do
-      nil -> {:error, :not_found}
-      :base -> {:ok, :base_fact}
-      [first | _] -> {:ok, derivation_node(first, key, provenance.fact_origins, %{key => true})}
+      nil ->
+        {:error, :not_found}
+
+      :base ->
+        {:ok, :base_fact}
+
+      [first | _] ->
+        {:ok, derivation_node(first, key, provenance.fact_origins, %{key => true}, internal)}
     end
   end
 
@@ -127,9 +143,10 @@ defmodule ExDatalog.Explain do
     {:error, :no_provenance}
   end
 
-  def explain_all(%Knowledge{provenance: provenance}, relation, tuple) do
+  def explain_all(%Knowledge{provenance: provenance} = knowledge, relation, tuple) do
     key = {relation, tuple}
     origins = provenance.fact_origins
+    internal = Map.get(knowledge, :internal_relations) || MapSet.new()
 
     case origin(origins, key) do
       nil ->
@@ -140,7 +157,7 @@ defmodule ExDatalog.Explain do
 
       derivations when is_list(derivations) ->
         visited = %{key => true}
-        {:ok, Enum.map(derivations, &derivation_node(&1, key, origins, visited))}
+        {:ok, Enum.map(derivations, &derivation_node(&1, key, origins, visited, internal))}
     end
   end
 
@@ -148,20 +165,23 @@ defmodule ExDatalog.Explain do
     origins |> Map.get(relation, %{}) |> Map.get(tuple)
   end
 
-  defp derivation_node(derivation, {_relation, tuple} = key, origins, visited) do
+  defp derivation_node(derivation, {_relation, tuple} = key, origins, visited, internal) do
+    body = Enum.reject(derivation.body, fn {rel, _} -> MapSet.member?(internal, rel) end)
+
     %Node{
       fact: tuple,
       rule_id: derivation.rule_id,
-      children: Enum.map(derivation.body, &body_child(&1, origins, visited)),
-      grounds: derivation.body,
+      children: Enum.map(body, &body_child(&1, origins, visited, internal)),
+      grounds: body,
       id: key,
-      cycle: false
+      cycle: false,
+      aggregate: Map.get(derivation, :aggregate)
     }
   end
 
   # A body fact is expanded through its first derivation only. `visited`
   # holds the facts on the path from the root, so a repeat is a cycle.
-  defp body_child({_relation, tuple} = key, origins, visited) do
+  defp body_child({_relation, tuple} = key, origins, visited, internal) do
     if Map.has_key?(visited, key) do
       %Node{fact: tuple, rule_id: nil, children: [], id: key, cycle: true}
     else
@@ -170,7 +190,7 @@ defmodule ExDatalog.Explain do
           :base_fact
 
         [first | _] ->
-          derivation_node(first, key, origins, Map.put(visited, key, true))
+          derivation_node(first, key, origins, Map.put(visited, key, true), internal)
 
         nil ->
           %Node{fact: tuple, rule_id: nil, children: [], id: key, missing: true}

@@ -36,18 +36,20 @@ It continues to influence modern databases, compilers, static analysis tools, kn
 - **Builder API** for constructing programs (relations, facts, rules, constraints)
 - **Schema DSL** — Ecto-inspired macros for declaring relations, facts, rules, and queries
 - **Constraint types**: comparisons, arithmetic, type predicates, string predicates, membership
-- **Aggregates**: `count`, `sum`, `min`, `max` with grouping and stratification
+- **Aggregates**: `count`, `sum`, `min`, `max`, `avg`, `count_distinct`, with optional `group_by`
+- **Decimal terms** with exact identity and arithmetic
+- **Parameterized conjunctive queries** via `ExDatalog.query/4`
 - **BEAM callback predicates**: call deterministic Elixir functions from rules (timeout-isolated)
 - **Negation** with stratified evaluation
 - **Recursive rules** with semi-naive fixpoint evaluation
 - **Query planner** (`ExDatalog.Planner`) with `explain_plan/1,2`
 - **Magic sets** (experimental): demand-driven evaluation via `strategy: :magic_sets`
-- **Post-materialization queries** (`query` macro with `find`/`where`)
+- **Post-materialization queries** (`query` macro with `find`/`where`, including joins and `param/1`)
 - **Pluggable storage backends**: `Storage.Map` (default, on-heap) and `Storage.ETS` (off-heap, concurrent reads)
 - **Provenance / derivation explain** (`explain: true`)
 - **Telemetry** integration (`:telemetry` events for query/planner lifecycle)
 - **Deterministic**: same program + same facts = same result regardless of backend
-- 881 tests, 0 failures, credo clean
+- 1,306 tests, 0 failures, credo clean
 
 ## Installation
 
@@ -56,7 +58,7 @@ Add `ex_datalog` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_datalog, "~> 0.6.0"}
+    {:ex_datalog, "~> 0.7.0"}
   ]
 end
 ```
@@ -235,7 +237,7 @@ Program.add_rule(program, {"hello_word", [:X]},
 
 ### Aggregates
 
-Group and reduce bindings with `count`, `sum`, `min`, `max`:
+Group and reduce bindings with `count`, `sum`, `min`, `max`, `avg`, and `count_distinct`:
 
 ```elixir
 defmodule DeptStats do
@@ -307,6 +309,58 @@ Value-returning callbacks bind a result variable:
 
 ```elixir
 predicate :length_of, StringLength, :compute, [:atom], :value
+```
+
+### Decimal values
+
+Decimal facts keep exact identity. `1.0` and `1.00` are the same fact:
+
+```elixir
+alias ExDatalog.{Program, Knowledge}
+
+{:ok, knowledge} =
+  Program.new()
+  |> Program.add_relation("price", [:decimal])
+  |> Program.add_fact("price", [Decimal.new("10.00")])
+  |> ExDatalog.materialize()
+
+Knowledge.get(knowledge, "price")
+#=> MapSet.new([{Decimal.new("10")}])
+```
+
+### Parameterized queries
+
+`ExDatalog.query/4` binds parameters and returns a set of projected tuples:
+
+```elixir
+alias ExDatalog.{Program, Query, Atom, Term}
+
+program =
+  Program.new()
+  |> Program.add_relation("parent", [:atom, :atom])
+  |> Program.add_fact("parent", [:alice, :bob])
+
+query =
+  Query.new(
+    params: [{"who", :atom}],
+    find: ["Y"],
+    body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+  )
+
+ExDatalog.query(program, query, %{"who" => :alice})
+#=> {:ok, MapSet.new([{:bob}])}
+```
+
+### Fail-closed evaluation
+
+A timeout or iteration limit returns `{:error, error}` unless `on_incomplete: :partial` is set. A callback that raises is an error unless `callback_error: :filter` is set:
+
+```elixir
+ExDatalog.materialize(program, max_iterations: 1)
+# incomplete evaluation => {:error, %ExDatalog.EvaluationError{}}
+
+ExDatalog.materialize(program, callback_error: :filter)
+# v0.6-style callback filtering; unsafe for negative authorization rules
 ```
 
 ### Magic sets (experimental)
@@ -451,7 +505,7 @@ reference.
 | Type predicate | `type_integer`, `type_binary`, `type_atom` | No (filter) |
 | String predicate | `starts_with`, `contains` | No (filter) |
 | Membership | `member` | No (filter) |
-| Aggregate | `count`, `sum`, `min`, `max` | Yes (group-and-reduce) |
+| Aggregate | `count`, `sum`, `min`, `max`, `avg`, `count_distinct` | Yes (group-and-reduce) |
 
 ## Documentation
 
@@ -461,9 +515,11 @@ reference.
 - [Migration: Builder API → DSL](docs/migration_dsl.md) — migrate existing builder-API code to the Schema DSL
 - [Migration: v0.4 → v0.5](docs/migration_v0.5.md) — aggregates, callbacks, magic sets, and planner changes
 - [Migration: v0.5 → v0.6](docs/migration_v0.6.md) — provenance keeps every derivation, with grounded bodies
+- [Migration: v0.6 → v0.7](docs/migration_v0.7.md) — fail-closed evaluation, types, Decimal, aggregates, and queries
 - [DSL Articles](docs/articles/01_why_datalog_on_the_beam.md) — why Datalog on the BEAM, building the DSL, rules as macros, queries, negation, planning, aggregates, callbacks, magic sets
 - [Quickstart Tutorial](livebooks/quickstart.livemd) — interactive Livebook walkthrough
 - [DSL Tutorial](livebooks/ex_datalog_dsl.livemd) — interactive DSL walkthrough
+- [Positions and P&L](livebooks/positions_pnl.livemd) — FIFO positions, Decimal P&L, and parameterized queries
 - [Examples](livebooks/examples.livemd) — 10 realistic use cases (RBAC, supply chain, fraud detection, and more)
 - [API reference](https://hexdocs.pm/ex_datalog) — full module and function documentation
 
@@ -529,6 +585,8 @@ The following references are highly recommended for understanding both the theor
 
 ## Roadmap
 
+### Released
+
 | Version | Description |
 |---|---|
 | v0.3.0 | Tuple shorthand for rules (`add_rule/3`, `add_rule/4`), `Term.from/1`, `ExDatalog.Atom.from_tuple/1`, `Constraint.from_tuple/1`; renamed `Result` → `Knowledge`, `query` → `materialize` |
@@ -536,7 +594,23 @@ The following references are highly recommended for understanding both the theor
 | v0.4.1 | DSL review fixes: correct uppercase-variable docs, clean aggregate error, query/find validation, unified `DSL.CompileError`, 792 tests |
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
 | v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
-| v1.0.0 | Stable public API, hardened production semantics |
+| v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, abduction feasibility prototype (not a public API), P&L Livebook; 1,339 tests |
+
+### Planned
+
+Each release has one theme. Scope may change before a release ships.
+
+| Version | Theme | Goal-directed reasoning additions |
+|---|---|---|
+| v0.7.1 | Abductive Reasoning | Missing facts, alternative hypotheses, minimal explanations |
+| v0.8.0 | Performance and Planning | Prepared programs, indexed joins, reverse rule indexes |
+| v0.8.1 | Efficient Goal-directed Reasoning | Tabled backward search, memoization, search pruning |
+| v0.9.0 | Living Knowledge | Incremental evaluation, retraction, subscriptions |
+| v0.9.1 | Active Knowledge Acquisition | Question ranking, conversational sessions, hypothesis invalidation |
+| v1.0.0 | Production Reasoning | Stable APIs, correctness guarantees, bounded execution |
+
+v0.7.1 also carries the work deferred from v0.7.0: the `:boolean`, `:date`,
+`:datetime`, and `:float` types, and `import_rules`.
 
 ## License
 

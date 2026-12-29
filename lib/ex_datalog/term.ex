@@ -25,7 +25,7 @@ defmodule ExDatalog.Term do
   """
 
   @type var_name :: String.t()
-  @type value :: integer() | String.t() | atom() | list()
+  @type value :: integer() | String.t() | atom() | Decimal.t() | list()
   @type t :: {:var, var_name()} | {:const, value()} | :wildcard
   @type shorthand :: atom() | integer() | String.t() | list() | t()
 
@@ -71,6 +71,8 @@ defmodule ExDatalog.Term do
   @spec const(value()) :: {:const, value()}
   def const(value) when is_integer(value) or is_binary(value) or is_atom(value),
     do: {:const, value}
+
+  def const(%Decimal{} = value), do: {:const, ExDatalog.Value.canonical(value)}
 
   def const(value) when is_list(value),
     do: {:const, value}
@@ -171,7 +173,8 @@ defmodule ExDatalog.Term do
   @spec valid?(term()) :: boolean()
   def valid?({:var, name}) when is_binary(name) and byte_size(name) > 0, do: true
   def valid?({:const, v}) when is_integer(v) or is_binary(v) or is_atom(v), do: true
-  def valid?({:const, v}) when is_list(v), do: true
+  def valid?({:const, %Decimal{} = v}), do: ExDatalog.Value.supported_ground?(v)
+  def valid?({:const, v}) when is_list(v), do: ExDatalog.Value.supported_ground?(v)
   def valid?(:wildcard), do: true
   def valid?(_), do: false
 
@@ -243,7 +246,9 @@ defmodule ExDatalog.Term do
   @spec from(shorthand()) :: t()
   def from({:var, _} = var), do: var
   def from({:const, _} = const), do: const
+  def from({:param, name} = param) when is_binary(name), do: param
   def from(:wildcard), do: :wildcard
+  def from(%Decimal{} = value), do: {:const, ExDatalog.Value.canonical(value)}
 
   def from(atom) when is_atom(atom) do
     name = Kernel.to_string(atom)

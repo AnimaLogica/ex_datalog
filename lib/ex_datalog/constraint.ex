@@ -67,9 +67,11 @@ defmodule ExDatalog.Constraint do
   | `mul/3` | result = left * right |
   | `div/3` | result = div(left, right) (integer division) |
 
-  All arithmetic is **integer-only**. The `:div` operator uses Elixir's
-  `Kernel.div/2` (truncating integer division). Division by zero returns
-  `:div_by_zero` and filters the binding.
+  Integer arithmetic stays as in v0.6, including `Kernel.div/2`. Mixed
+  integer and Decimal arithmetic promotes the integer. Decimal add,
+  subtract, and multiply are exact. Decimal division uses the evaluation
+  Decimal context. Division by zero filters the binding. An already-bound
+  result is an equality check.
 
   ## Type predicates
 
@@ -119,7 +121,7 @@ defmodule ExDatalog.Constraint do
   @type_ops [:is_integer, :is_binary, :is_atom]
   @string_ops [:starts_with, :contains]
   @membership_ops [:member]
-  @aggregate_ops [:count, :sum, :min, :max]
+  @aggregate_ops [:count, :sum, :min, :max, :avg, :count_distinct]
   @all_ops @comparison_ops ++
              @arithmetic_ops ++ @type_ops ++ @string_ops ++ @membership_ops ++ @aggregate_ops
 
@@ -144,6 +146,8 @@ defmodule ExDatalog.Constraint do
           | :sum
           | :min
           | :max
+          | :avg
+          | :count_distinct
 
   @type comparison :: %__MODULE__{
           op: :gt | :lt | :gte | :lte | :eq | :neq,
@@ -428,8 +432,8 @@ defmodule ExDatalog.Constraint do
 
   Aggregates group the rule's surviving bindings by the head variables other
   than `result`, then reduce the `input` variable's values within each group.
-  Aggregates are integer-only and must appear in a stratum strictly above the
-  relations that bind their inputs.
+  A rule may contain several aggregates. They must appear in a stratum
+  strictly above the relations that bind their inputs.
 
   ## Examples
 
@@ -441,10 +445,10 @@ defmodule ExDatalog.Constraint do
   def count(input, result), do: aggregate(:count, input, result)
 
   @doc """
-  Constructs a `sum` aggregate: `result = integer sum of input within each group`.
+  Constructs a `sum` aggregate: `result = sum of input within each group`.
 
-  Inputs must be integers; a non-integer input raises `ArgumentError` at
-  reduction time.
+  Inputs must be integers or Decimals of one numeric domain. Mixed domains
+  are rejected.
 
   ## Examples
 
@@ -478,6 +482,39 @@ defmodule ExDatalog.Constraint do
   """
   @spec max(Term.t(), Term.t()) :: t()
   def max(input, result), do: aggregate(:max, input, result)
+
+  @doc """
+  Constructs an `avg` aggregate. Integer or Decimal inputs return a Decimal.
+
+  ## Examples
+
+      iex> ExDatalog.Constraint.avg(ExDatalog.Term.var("X"), ExDatalog.Term.var("M"))
+      %ExDatalog.Constraint{op: :avg, left: {:var, "X"}, right: nil, result: {:var, "M"}}
+  """
+  @spec avg(Term.t(), Term.t()) :: t()
+  def avg(input, result), do: aggregate(:avg, input, result)
+
+  @doc """
+  Constructs a `count_distinct` aggregate over canonical input values.
+
+  ## Examples
+
+      iex> ExDatalog.Constraint.count_distinct(ExDatalog.Term.var("X"), ExDatalog.Term.var("N"))
+      %ExDatalog.Constraint{op: :count_distinct, left: {:var, "X"}, right: nil, result: {:var, "N"}}
+  """
+  @spec count_distinct(Term.t(), Term.t()) :: t()
+  def count_distinct(input, result), do: aggregate(:count_distinct, input, result)
+
+  @doc """
+  Aggregate operators supported by the engine.
+
+  ## Examples
+
+      iex> :avg in ExDatalog.Constraint.aggregate_ops()
+      true
+  """
+  @spec aggregate_ops() :: [:avg | :count | :count_distinct | :max | :min | :sum, ...]
+  def aggregate_ops, do: @aggregate_ops
 
   # --- Introspection ---
 

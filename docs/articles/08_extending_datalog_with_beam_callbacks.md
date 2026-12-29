@@ -19,13 +19,13 @@ works because `gt` is a built-in constraint. But what if the threshold depends o
 
 The classic escape hatch in Datalog is *built-in predicates*: a fixed set of distinguished relations (`>`, `<`, `+`, ...) with special evaluation. ExDatalog already has those — the constraint DSL — but they're hard-coded into the engine. BEAM callbacks generalize the idea: any Elixir function `Mod.fun/arity` can act as a built-in, declared per-program, evaluated against the live binding.
 
-The trade-off is a contract: the function must be **deterministic** and **side-effect free**. The engine cannot verify this — it's the caller's responsibility — but it can, and does, isolate the call so that a violation (a crash, a hang, a throw) degrades gracefully to a filtered binding rather than a crashed evaluator.
+The trade-off is a contract: the function must be **deterministic** and **side-effect free**. The engine cannot verify this — it's the caller's responsibility — but it can, and does, isolate the call so that a violation (a crash, a hang, a throw) returns an evaluation error by default rather than a crashed evaluator.
 
 ## Boolean vs. Value Callbacks
 
 A callback has two flavours, distinguished by its `result` field:
 
-- **Boolean** (`result: nil`) — the function returns `true` or `false`. `true` keeps the binding; `false` (or a non-boolean, a timeout, or an exception) drops it. This is a *filter*: it never introduces new variables.
+- **Boolean** (`result: nil`) — the function returns `true` or `false`. `true` keeps the binding; `false` drops it. A non-boolean, a timeout, or an exception is an evaluation error by default. This is a *filter*: it never introduces new variables.
 - **Value** (`result: {:var, name}`) — the function returns a value, which is bound to `name` and added to the environment. This is a *binder*: like an arithmetic constraint, it extends the binding with a new variable the rule head can project.
 
 The two map onto different problem shapes. A boolean callback answers "does this binding pass a predicate?":
@@ -110,7 +110,7 @@ end
 
 This split mirrors how arithmetic constraints separate inputs from the result slot: `add(A, B, Z)` takes `A` and `B` as inputs and binds `Z`. A value predicate `double(X, Y)` takes `X` as input and binds `Y`.
 
-Argument types are currently informational — their length sets the expected arity, validated against the exported function. The runtime type of each argument is whatever the binding holds.
+Argument types are enforced. The list needs one type per argument passed to the function, not counting the result of a `:value` predicate; a different length is a validation error. Each value is checked before the call, and a mismatch is a `:type_mismatch` evaluation error that `callback_error: :filter` does not hide. A callback built with `Callback.new/4` declares no types and is not checked.
 
 ## The Builder API
 
@@ -199,10 +199,10 @@ defp safe_apply(module, function, args, timeout_ms) do
 end
 ```
 
-There are three failure modes, all folded into a single `{:error, _}` → `:filter` outcome:
+There are three runtime outcomes:
 
 1. **The function returns normally** — `{:ok, value}` is sent back and the binding is kept (boolean true) or extended (value bound).
-2. **The function raises or exits** — the `try/rescue/catch` inside the spawned process converts it to `{:error, e}` and the binding is filtered.
+2. **The function raises or exits** — the `try/rescue/catch` inside the spawned process converts it to `{:error, e}` and evaluation returns an error by default.
 3. **The function takes too long** — the `after` clause fires, kills the process, and reports `{:error, :timeout}`.
 
 Because the spawned process is **unlinked** and **monitored**, a crash inside it produces a `:DOWN` message — not a linked exit propagating to the evaluator. The monitor is flushed after the call so no stray `:DOWN` ever reaches the parent's mailbox.
@@ -310,7 +310,7 @@ assert {:error, errors} = ExDatalog.materialize(program)
 assert Enum.any?(errors, fn e -> e.kind == :invalid_callback end)
 ```
 
-A callback that passes the arity check but misbehaves at runtime (raises, times out) is *not* a validation error — it's handled by the isolation machinery and filtered out of the result.
+A callback that passes the arity check but misbehaves at runtime (raises, times out) is *not* a validation error — it's handled by the isolation machinery and returned as an evaluation error by default.
 
 ## The Evaluation Pipeline
 
@@ -387,7 +387,7 @@ These are caller contracts, not engine-enforced. The engine's isolation layer is
 
 BEAM callbacks are the most permissive feature in ExDatalog, and several limits reflect that:
 
-- **No type-level enforcement of arguments.** `arg_types` in `predicate/5` is informational. The validator checks the function exists with the right arity, not that the binding's runtime values match the declared types. Type checking would require either a runtime check (slow, and Elixir doesn't have value types) or a static analysis pass over the program — both out of scope for v0.4.
+- **Argument types are checked at runtime only.** `arg_types` in `predicate/5` is checked against each value before the call. The validator checks that the function exists and that the number of types matches, but it does not prove from the rule that a variable will have the declared type. The result of a `:value` predicate has no declared type; the head column it reaches checks it.
 
 - **No cancellation.** As discussed above, the timeout is a wait-side deadline, not a cooperative cancel. A callback stuck in a NIF cannot be interrupted.
 
@@ -401,10 +401,4 @@ BEAM callbacks are the most permissive feature in ExDatalog, and several limits 
 
 These limits keep the feature small and the guarantees intact. A callback that can be statically typed, cancelled, parallelised, and memoized is a different abstraction — closer to a foreign-function interface than to a Datalog literal. ExDatalog's callbacks stay close to the spirit of built-in predicates: an open set of pure functions, grafted onto the engine with a thin isolation layer, paying their way with the work they save in fact-table size.
 
-## What's Coming in v0.5.0
-
-- **Aggregates** — `count`, `sum`, `min`, and `max` over a relation, stratified above their inputs. Aggregates share the value-binding shape with value callbacks (a result variable introduced into the binding) but are evaluated by group-and-reduce over the materialized relation rather than per-binding.
-- **Magic sets / demand-driven evaluation** — goal-directed evaluation that computes only facts relevant to a query, instead of the full fixpoint.
-- **Static callback purity analysis** — an optional lint pass that flags callbacks whose module is known to perform I/O (e.g. modules implementing `GenServer` behaviour), to surface contract violations before runtime.
-
-These features will expand what's expressible while preserving Datalog's guarantees: termination, deterministic output, and compile-time validation.
+Aggregates and magic sets shipped after this article was first written. Callback purity remains a caller contract.

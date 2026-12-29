@@ -617,56 +617,60 @@ defmodule ExDatalog.SchemaTest do
 
   describe "UnsupportedFeature" do
     test "aggregate syntax in rule head raises DSL.CompileError" do
-      assert_raise ExDatalog.DSL.CompileError, ~r/use count\/sum\/min\/max for aggregates/, fn ->
-        Code.compile_string("""
-        defmodule AggHeadTestErr do
-          use ExDatalog.Schema
+      assert_raise ExDatalog.DSL.CompileError,
+                   ~r/use count\/sum\/min\/max\/avg\/count_distinct for aggregates/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule AggHeadTestErr do
+                       use ExDatalog.Schema
 
-          relation :employee do
-            field(:name, :atom)
-            field(:dept, :atom)
-          end
+                       relation :employee do
+                         field(:name, :atom)
+                         field(:dept, :atom)
+                       end
 
-          relation :employee_count do
-            field(:dept, :atom)
-            field(:count_val, :atom)
-          end
+                       relation :employee_count do
+                         field(:dept, :atom)
+                         field(:count_val, :atom)
+                       end
 
-          fact(employee(:alice, :eng))
+                       fact(employee(:alice, :eng))
 
-          rule employee_count(Dept, agg(:count, Emp)) do
-            employee(Emp, Dept)
-          end
-        end
-        """)
-      end
+                       rule employee_count(Dept, agg(:count, Emp)) do
+                         employee(Emp, Dept)
+                       end
+                     end
+                     """)
+                   end
     end
 
     test "aggregate syntax in rule body raises DSL.CompileError" do
-      assert_raise ExDatalog.DSL.CompileError, ~r/use count\/sum\/min\/max for aggregates/, fn ->
-        Code.compile_string("""
-        defmodule AggBodyTestErr do
-          use ExDatalog.Schema
+      assert_raise ExDatalog.DSL.CompileError,
+                   ~r/use count\/sum\/min\/max\/avg\/count_distinct for aggregates/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule AggBodyTestErr do
+                       use ExDatalog.Schema
 
-          relation :employee do
-            field(:name, :atom)
-            field(:dept, :atom)
-          end
+                       relation :employee do
+                         field(:name, :atom)
+                         field(:dept, :atom)
+                       end
 
-          relation :employee_count do
-            field(:dept, :atom)
-            field(:count_val, :atom)
-          end
+                       relation :employee_count do
+                         field(:dept, :atom)
+                         field(:count_val, :atom)
+                       end
 
-          fact(employee(:alice, :eng))
+                       fact(employee(:alice, :eng))
 
-          rule employee_count(Dept, Count) do
-            employee(Emp, Dept)
-            agg(:count, Emp)
-          end
-        end
-        """)
-      end
+                       rule employee_count(Dept, Count) do
+                         employee(Emp, Dept)
+                         agg(:count, Emp)
+                       end
+                     end
+                     """)
+                   end
     end
 
     test "UnsupportedFeature struct fields are accessible" do
@@ -813,7 +817,7 @@ defmodule ExDatalog.SchemaTest do
         end
       end
 
-      {:ok, knowledge} = OptsTest.materialize(iteration_limit: 100)
+      {:ok, knowledge} = OptsTest.materialize(max_iterations: 100)
       assert MapSet.size(Knowledge.get(knowledge, "reachable")) == 1
     end
   end
@@ -1421,7 +1425,7 @@ defmodule ExDatalog.SchemaTest do
   end
 
   describe "materialize/1 with options" do
-    test "passes iteration_limit option" do
+    test "passes max_iterations option" do
       defmodule IterLimitTest do
         use ExDatalog.Schema
 
@@ -1442,7 +1446,7 @@ defmodule ExDatalog.SchemaTest do
         end
       end
 
-      {:ok, knowledge} = IterLimitTest.materialize(iteration_limit: 100)
+      {:ok, knowledge} = IterLimitTest.materialize(max_iterations: 100)
       assert MapSet.size(Knowledge.get(knowledge, "reachable")) == 1
     end
   end
@@ -1900,56 +1904,60 @@ defmodule ExDatalog.SchemaErrorTest do
     end
 
     test "aggregate in rule head raises DSL.CompileError" do
-      assert_raise ExDatalog.DSL.CompileError, ~r/use count\/sum\/min\/max for aggregates/, fn ->
-        Code.compile_string("""
-        defmodule AggHeadErrTest do
-          use ExDatalog.Schema
+      assert_raise ExDatalog.DSL.CompileError,
+                   ~r/use count\/sum\/min\/max\/avg\/count_distinct for aggregates/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule AggHeadErrTest do
+                       use ExDatalog.Schema
 
-          relation :employee do
-            field(:name, :atom)
-            field(:dept, :atom)
-          end
+                       relation :employee do
+                         field(:name, :atom)
+                         field(:dept, :atom)
+                       end
 
-          relation :employee_count do
-            field(:dept, :atom)
-            field(:count_val, :atom)
-          end
+                       relation :employee_count do
+                         field(:dept, :atom)
+                         field(:count_val, :atom)
+                       end
 
-          fact(employee(:alice, :eng))
+                       fact(employee(:alice, :eng))
 
-          rule employee_count(Dept, agg(:count, Emp)) do
-            employee(Emp, Dept)
-          end
-        end
-        """)
-      end
+                       rule employee_count(Dept, agg(:count, Emp)) do
+                         employee(Emp, Dept)
+                       end
+                     end
+                     """)
+                   end
     end
 
     test "aggregate in rule body raises DSL.CompileError" do
-      assert_raise ExDatalog.DSL.CompileError, ~r/use count\/sum\/min\/max for aggregates/, fn ->
-        Code.compile_string("""
-        defmodule AggBodyErrTest do
-          use ExDatalog.Schema
+      assert_raise ExDatalog.DSL.CompileError,
+                   ~r/use count\/sum\/min\/max\/avg\/count_distinct for aggregates/,
+                   fn ->
+                     Code.compile_string("""
+                     defmodule AggBodyErrTest do
+                       use ExDatalog.Schema
 
-          relation :employee do
-            field(:name, :atom)
-            field(:dept, :atom)
-          end
+                       relation :employee do
+                         field(:name, :atom)
+                         field(:dept, :atom)
+                       end
 
-          relation :employee_count do
-            field(:dept, :atom)
-            field(:count_val, :atom)
-          end
+                       relation :employee_count do
+                         field(:dept, :atom)
+                         field(:count_val, :atom)
+                       end
 
-          fact(employee(:alice, :eng))
+                       fact(employee(:alice, :eng))
 
-          rule employee_count(Dept, Count) do
-            employee(Emp, Dept)
-            agg(:count, Emp)
-          end
-        end
-        """)
-      end
+                       rule employee_count(Dept, Count) do
+                         employee(Emp, Dept)
+                         agg(:count, Emp)
+                       end
+                     end
+                     """)
+                   end
     end
 
     test "query without where clause raises DSL.CompileError" do

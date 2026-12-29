@@ -23,15 +23,19 @@ before evaluation. The `result` field is `nil`.
 ### Arithmetic Constraints
 
 Arithmetic constraints **bind** a result variable. `left` and `right` must be
-bound; after evaluation, `result` is added to the binding environment. All
-arithmetic is integer-only. Division by zero filters the binding.
+bound; after evaluation, `result` is added to the binding environment. Integer
+arithmetic stays as in v0.6, including integer division. Mixed integer and
+Decimal arithmetic promotes the integer. Add, subtract, and multiply of
+Decimals are exact. Division uses the evaluation Decimal context. Division by
+zero filters the binding. If the result variable is already bound, the
+computed value is an equality check and does not overwrite the binding.
 
 | Constructor | Meaning |
 |---|---|
 | `add/3` | result = left + right |
 | `sub/3` | result = left - right |
 | `mul/3` | result = left \* right |
-| `div/3` | result = div(left, right) |
+| `div/3` | result = left / right; Decimal division uses the evaluation context |
 
 ### Type Predicate Constraints
 
@@ -82,4 +86,13 @@ Constraints use IR terms for their operands:
 - `{:const, {:int, 42}}` — a constant integer
 - `{:const, {:atom, :alice}}` — a constant atom
 - `{:const, {:str, "hello"}}` — a constant string
+- `{:const, {:decimal, decimal}}` — a constant Decimal
 - `:wildcard` — matches any value without binding
+
+## Aggregates
+
+`count`, `sum`, `min`, `max`, `avg`, and `count_distinct` reduce a group.
+Several aggregates may share one grouping pass. `avg` returns a Decimal.
+`sum` keeps the input numeric domain. Mixed integer and Decimal input is
+rejected. Integer and Decimal values may be compared and combined; the
+integer is promoted.

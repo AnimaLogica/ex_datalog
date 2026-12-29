@@ -18,7 +18,7 @@ defmodule ExDatalog.Capabilities do
   | `type_predicates` | `true` | Supports type-check predicates |
   | `string_predicates` | `true` | Supports string predicates |
   | `provenance` | `true` | Supports derivation provenance |
-  | `aggregate_constraints` | `true` | Supports aggregate constraints (count/sum/min/max) |
+  | `aggregate_constraints` | `true` | Supports aggregate constraints (count/sum/min/max/avg/count_distinct) |
   | `beam_callbacks` | `true` | Supports BEAM callback predicates |
   | `external_execution` | `false` | Reserved for Z3, Soufflé, etc. |
 

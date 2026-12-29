@@ -39,10 +39,46 @@ defmodule ExDatalog.Constraints.Comparison do
     end
   end
 
-  defp apply_comparison(:gt, left, right), do: left > right
-  defp apply_comparison(:lt, left, right), do: left < right
-  defp apply_comparison(:gte, left, right), do: left >= right
-  defp apply_comparison(:lte, left, right), do: left <= right
-  defp apply_comparison(:eq, left, right), do: left == right
-  defp apply_comparison(:neq, left, right), do: left != right
+  defp apply_comparison(:eq, left, right), do: ExDatalog.Value.equal?(left, right)
+  defp apply_comparison(:neq, left, right), do: not ExDatalog.Value.equal?(left, right)
+
+  defp apply_comparison(op, left, right) do
+    case compare(left, right) do
+      :gt -> op in [:gt, :gte]
+      :lt -> op in [:lt, :lte]
+      :eq -> op in [:gte, :lte]
+      :incomparable -> false
+    end
+  end
+
+  defp compare(left, right) when is_integer(left) and is_integer(right) do
+    cond do
+      left > right -> :gt
+      left < right -> :lt
+      true -> :eq
+    end
+  end
+
+  defp compare(left, right) when is_binary(left) and is_binary(right) do
+    cond do
+      left > right -> :gt
+      left < right -> :lt
+      true -> :eq
+    end
+  end
+
+  defp compare(%Decimal{} = left, %Decimal{} = right) do
+    Decimal.compare(left, right)
+  end
+
+  # `Decimal.new/1` keeps every digit, so a comparison has no digit limit.
+  defp compare(left, %Decimal{} = right) when is_integer(left) do
+    Decimal.compare(Decimal.new(left), right)
+  end
+
+  defp compare(%Decimal{} = left, right) when is_integer(right) do
+    Decimal.compare(left, Decimal.new(right))
+  end
+
+  defp compare(_, _), do: :incomparable
 end

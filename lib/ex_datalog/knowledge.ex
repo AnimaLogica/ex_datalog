@@ -26,9 +26,15 @@ defmodule ExDatalog.Knowledge do
   - `:timeout` — evaluation stopped because `timeout_ms` elapsed; the
     knowledge base may be incomplete.
 
-  Callers **must** check `stats.termination` to distinguish a complete result
-  from a truncated one. Returning `{:ok, knowledge}` does not guarantee the
-  fixpoint was reached.
+  A complete materialization returns `{:ok, knowledge}` with
+  `stats.termination == :fixpoint`. An incomplete evaluation fails closed
+  with `{:error, error}` unless the caller passes `on_incomplete: :partial`,
+  which returns `{:partial, knowledge, error}` and sets
+  `stats.completeness` to `:partial`.
+
+  `stats.completed_strata` is the number of strata on success. On failure
+  it is the index of the stratum that did not finish, which equals the
+  number of strata that completed.
 
   ## Access functions
 
@@ -38,26 +44,57 @@ defmodule ExDatalog.Knowledge do
   - `relations/1` — list of all relation names in the knowledge base.
   """
 
+  @typedoc """
+  What an aggregate derivation records in place of its input rows.
+
+  Example: `%{ops: [:count], group: %{"D" => :eng}, input_count: 2, completeness: :complete, witnesses: :not_retained}`.
+  """
+  @type aggregate_evidence :: %{
+          ops: [atom()],
+          group: %{String.t() => term()},
+          input_count: pos_integer(),
+          completeness: :complete,
+          witnesses: :not_retained
+        }
+
+  @typedoc """
+  One way a fact was derived. `aggregate` is present only for aggregate rules,
+  whose `body` is empty.
+
+  Example: `%{id: {0, [{"parent", {:alice, :bob}}]}, rule_id: 0, body: [{"parent", {:alice, :bob}}]}`.
+  """
+  @type derivation :: %{
+          required(:id) => {non_neg_integer(), [{String.t(), tuple()}]},
+          required(:rule_id) => non_neg_integer(),
+          required(:body) => [{String.t(), tuple()}],
+          optional(:aggregate) => aggregate_evidence()
+        }
+
+  @typedoc """
+  Provenance recorded when `explain: true`. A base fact's origin is `:base`.
+  A derived fact's origin is the list of its derivations.
+
+  Example: `%{fact_origins: %{"parent" => %{{:alice, :bob} => :base}}, rules: %{}}`.
+  """
   @type provenance :: %{
           fact_origins: %{
             String.t() => %{
-              tuple() =>
-                :base
-                | [
-                    %{
-                      id: {non_neg_integer(), [{String.t(), tuple()}]},
-                      rule_id: non_neg_integer(),
-                      body: [{String.t(), tuple()}]
-                    }
-                  ]
+              tuple() => :base | [derivation()]
             }
           },
           rules: %{non_neg_integer() => ExDatalog.IR.Rule.t()}
         }
 
+  @typedoc "How evaluation ended. Example: `:fixpoint`."
   @type termination :: :fixpoint | :iteration_limit | :timeout
 
+  @typedoc """
+  Evaluation statistics.
+
+  Example: `%{iterations: 2, duration_us: 120, relation_sizes: %{"parent" => 1}, termination: :fixpoint}`.
+  """
   @type stats :: %{
+          optional(atom()) => term(),
           iterations: non_neg_integer(),
           duration_us: non_neg_integer(),
           relation_sizes: %{String.t() => non_neg_integer()},
@@ -65,13 +102,20 @@ defmodule ExDatalog.Knowledge do
           termination: termination()
         }
 
+  @typedoc """
+  Materialized knowledge base.
+
+  Example: `%ExDatalog.Knowledge{relations: %{"parent" => MapSet.new([{:alice, :bob}])}, stats: stats, provenance: nil}`.
+  """
   @type t :: %__MODULE__{
           relations: %{String.t() => MapSet.t(tuple())},
           stats: stats(),
-          provenance: provenance() | nil
+          provenance: provenance() | nil,
+          schemas: map(),
+          internal_relations: MapSet.t(String.t())
         }
 
-  defstruct [:relations, :stats, provenance: nil]
+  defstruct [:relations, :stats, provenance: nil, schemas: %{}, internal_relations: MapSet.new()]
 
   @doc """
   Returns all tuples for a relation as a MapSet.
@@ -140,7 +184,14 @@ defmodule ExDatalog.Knowledge do
 
   """
   @spec relations(t()) :: [String.t()]
-  def relations(%__MODULE__{relations: rels}), do: Map.keys(rels) |> Enum.sort()
+  def relations(%__MODULE__{relations: rels} = knowledge) do
+    internal = Map.get(knowledge, :internal_relations) || MapSet.new()
+
+    rels
+    |> Map.keys()
+    |> Enum.reject(&(String.starts_with?(&1, "__") or MapSet.member?(internal, &1)))
+    |> Enum.sort()
+  end
 
   defp matches_pattern?(tuple, pattern) do
     size = tuple_size(tuple)
@@ -153,7 +204,7 @@ defmodule ExDatalog.Knowledge do
       |> Enum.with_index()
       |> Enum.all?(fn
         {:_, _idx} -> true
-        {val, idx} -> elem(tuple, idx) == val
+        {val, idx} -> ExDatalog.Value.equal?(elem(tuple, idx), val)
       end)
     end
   end

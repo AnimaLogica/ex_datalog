@@ -2,13 +2,13 @@
 
 Pure Datalog derives facts by recursive joining: if `ancestor(X,Y)` holds whenever `parent(X,Y)` or `parent(X,Z)` and `ancestor(Z,Y)`, every answer falls out of the fixpoint. But many real questions are not about *what* is true — they are about *how many* or *how much*. "How many employees per department?" "What is the largest score in each group?" "What is the total salary paid to each team?"
 
-These are aggregate queries. Classical Datalog has no aggregates: the least-fixpoint semantics is defined over sets of facts, and adding "count" looks innocuous but breaks monotonicity — later derivations can change a count that an earlier rule already consumed. ExDatalog introduces aggregates as a constrained first-class feature: four integer-only operators, one aggregate per rule, no recursion through the aggregate, and a stratification pass that forces the aggregate's head relation to live strictly above every relation that feeds it.
+These are aggregate queries. Classical Datalog has no aggregates: the least-fixpoint semantics is defined over sets of facts, and adding "count" looks innocuous but breaks monotonicity — later derivations can change a count that an earlier rule already consumed. ExDatalog introduces aggregates as a constrained first-class feature: no recursion through the aggregate, and a stratification pass that forces the aggregate's head relation to live strictly above every relation that feeds it. v0.7 adds `avg`, `count_distinct`, several aggregates in one rule, and Decimal inputs.
 
 ## Why Aggregates Are Not Just Another Constraint
 
 Comparison and arithmetic constraints are *per-binding*. Given a binding `%{"X" => 10, "Y" => 3}`, evaluating `gt(X, 5)` or `add(X, Y, Z)` is a local, stateless operation — the answer depends only on that one binding. The engine can fold them into the per-row constraint pipeline (`ConstraintEval.apply/3`) without caring about other bindings.
 
-Aggregates break that model. `count(E, N)` needs to see *all* employees in a department before it can pick `N`. There is no single binding that yields 2 — the value 2 only exists relative to a *group* of bindings. That is why `ExDatalog.Constraints.Aggregate.evaluate/3` does not compute anything:
+Aggregates break that model. `count(E, N)` needs to see *all* employees in a department before it can pick `N`. There is no single binding that yields 2 — the value 2 only exists relative to a *group* of bindings. That is why the aggregate `evaluate/3` callback does not compute anything:
 
 ```elixir
 @impl ExDatalog.Constraint
@@ -20,31 +20,26 @@ end
 
 The behaviour callback exists only so the aggregate module fits the same dispatch table as comparisons and arithmetic. Real evaluation happens later, in the engine, after the per-binding pipeline is done. This split is the central design decision behind aggregates in ExDatalog: a constraint declares the *intent* ("count `E` into `N`"), and the engine decides *when* to honor it.
 
-## The Four Operators
+## The Operators
 
-ExDatalog ships four aggregate operators. They are integer-only — there is no `avg` yet — and live in the same `@aggregate_ops` list as the rest of the constraint categories:
+ExDatalog ships six aggregate operators. They live in the same `@aggregate_ops` list as the rest of the constraint categories:
 
 ```elixir
-@aggregate_ops [:count, :sum, :min, :max]
+@aggregate_ops [:count, :sum, :min, :max, :avg, :count_distinct]
 ```
 
 | Constructor | op | Semantics over a group's `input` values |
 |---|---|---|
 | `Constraint.count(input, result)` | `:count` | `length(values)` — group size |
-| `Constraint.sum(input, result)` | `:sum` | `Enum.sum(values)` — integer total |
-| `Constraint.min(input, result)` | `:min` | `Enum.min(values)` — smallest |
-| `Constraint.max(input, result)` | `:max` | `Enum.max(values)` — largest |
+| `Constraint.sum(input, result)` | `:sum` | integer or Decimal total |
+| `Constraint.min(input, result)` | `:min` | smallest |
+| `Constraint.max(input, result)` | `:max` | largest |
+| `Constraint.avg(input, result)` | `:avg` | Decimal average |
+| `Constraint.count_distinct(input, result)` | `:count_distinct` | distinct input count |
 
-The reducer itself is a four-clause function in `ExDatalog.Constraints.Aggregate`:
+The reducer in `ExDatalog.Constraints.Aggregate` covers six operators: `count`, `sum`, `min`, `max`, `avg`, and `count_distinct`. Several aggregates in one rule share a single grouping pass.
 
-```elixir
-defp compute(:count, values), do: length(values)
-defp compute(:sum, values), do: Enum.sum(values)
-defp compute(:min, values), do: Enum.min(values)
-defp compute(:max, values), do: Enum.max(values)
-```
-
-`count` works on any group; `count` of employees is the size of the group regardless of the input variable's type. `sum`, `min`, and `max` require integer inputs, and this is **guarded at runtime**: a non-integer input raises a descriptive `ArgumentError` (for example, `"sum aggregate requires integer inputs, got: :x"`) from the reducer. Build-time type enforcement of aggregate inputs is future work. Because aggregates are stratified above their inputs (see below), the input list is fully materialized and final before the reducer runs, so a type error during reduction is a property of the data, not of evaluation order.
+`count` works on any group; `count` of employees is the size of the group regardless of the input variable's type. `sum`, `min`, `max`, and `avg` accept integers or Decimals of one numeric domain. Mixed numeric domains are rejected. `avg` returns a Decimal. Because aggregates are stratified above their inputs (see below), the input list is fully materialized and final before the reducer runs.
 
 ## The DSL Syntax
 
@@ -104,7 +99,7 @@ iex> ExDatalog.Constraint.max({:var, "Score"}, {:var, "Highest"})
 %ExDatalog.Constraint{op: :max, left: {:var, "Score"}, right: nil, result: {:var, "Highest"}}
 ```
 
-All four constructors route through the private `aggregate/3` helper, which is what distinguishes an aggregate structurally from a comparison: `right` is always `nil`, and `result` is always a `{:var, name}` tuple. The validity check enforces this:
+All six constructors (`count`, `sum`, `min`, `max`, `avg`, `count_distinct`) route through the private `aggregate/3` helper, which is what distinguishes an aggregate structurally from a comparison: `right` is always `nil`, and `result` is always a `{:var, name}` tuple. The validity check enforces this:
 
 ```elixir
 defp valid_right?(op, nil) when op in @type_ops or op in @aggregate_ops, do: true
@@ -176,33 +171,7 @@ A group only exists because at least one binding produced its key — so `Enum.m
 
 Aggregates are non-monotone: a department whose head count is 2 today might be 3 after more facts arrive, and a rule that already consumed "2" would be wrong. The safety validator (`ExDatalog.Validator.Safety`) rejects any program that could exhibit this. The aggregate-specific checks are layered on top of the ordinary variable-safety rules:
 
-**1. At most one aggregate per rule.** A rule may not mix `count` and `sum`:
-
-```elixir
-# Rejected: two aggregates in one rule
-Rule.new(
-  Atom.new("stats", [Term.var("D"), Term.var("N"), Term.var("T")]),
-  [{:positive, Atom.new("emp", [Term.var("E"), Term.var("D"), Term.var("A")])}],
-  [Constraint.count(Term.var("E"), Term.var("N")),
-   Constraint.sum(Term.var("A"), Term.var("T"))]
-)
-# => {:error, [%Error{kind: :multiple_aggregates, ...}]}
-```
-
-The check is a single length test:
-
-```elixir
-defp check_single_aggregate(errors, aggregates, _rule, rule_index) do
-  if length(aggregates) > 1 do
-    [Error.new(:multiple_aggregates, ..., "a rule may contain at most one " <>
-       "aggregate (found #{length(aggregates)}); split into separate rules") | errors]
-  else
-    errors
-  end
-end
-```
-
-The fix is mechanical: split into two rules, one deriving `dept_count(D, N)` and one deriving `dept_total(D, T)`, both reading from the same `emp` relation.
+**1. Several aggregates in one rule.** A rule may mix `count` and `sum`. Both reducers share one grouping pass. An aggregate still cannot read another aggregate's output in the same rule; write a second rule for that filter.
 
 **2. No aggregate through a self-recursive relation.** A rule whose head relation also appears in its own body — positively or negatively — cannot aggregate:
 
@@ -405,9 +374,8 @@ The same shape, with `Constraint.sum/2`, `Constraint.min/2`, or `Constraint.max/
 
 ## What Is *Not* Here Yet
 
-- **`avg`** — would require a paired `count` and `sum` or rational arithmetic; deferred until integer arithmetic with `div` is deemed stable enough to define `avg` as `div(sum, count)`.
-- **Multiple aggregates per rule** — explicitly rejected today. Lifting the restriction means defining a multi-reducer grouping protocol; for now, split into separate rules.
 - **Aggregates in recursive rules** — rejected by `:aggregate_in_recursion`. General "monotone aggregates" (e.g. `min` over a lattice) are a research topic and not on the near roadmap.
+- **`collect_set`, `arg_min`, and `arg_max`** — deferred.
 - **HAVING-style post-aggregate filters** — expressed today by chaining a second rule in a higher stratum that reads the aggregate relation; a dedicated syntax would be a convenience, not a capability gap.
 
 Aggregates are the first feature in ExDatalog that requires the engine to break out of the per-binding loop and look at a whole set of bindings at once. The design keeps that break localized — one new code path in `eval_aggregate_rule/3`, one new module `Constraints.Aggregate`, and one new fixpoint in `force_aggregate_strata/2` — while the rest of the engine, the validator, and the DSL continue to treat aggregates as just another kind of constraint.

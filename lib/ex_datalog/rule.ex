@@ -35,17 +35,19 @@ defmodule ExDatalog.Rule do
   @type t :: %__MODULE__{
           head: Atom.t(),
           body: [literal()],
-          constraints: [Constraint.t()]
+          constraints: [Constraint.t()],
+          group_by: [String.t()] | nil
         }
 
   @enforce_keys [:head]
-  defstruct [:head, body: [], constraints: []]
+  defstruct [:head, body: [], constraints: [], group_by: nil]
 
   @doc """
   Constructs a new rule with a head atom and body literals.
 
   Body literals must be `{:positive, atom}` or `{:negative, atom}` tuples.
-  Constraints default to an empty list.
+  Constraints default to an empty list. The only option is `:group_by`, a list
+  of variable names; any other option raises `ArgumentError`.
 
   ## Examples
 
@@ -60,10 +62,19 @@ defmodule ExDatalog.Rule do
       }
 
   """
-  @spec new(Atom.t(), [literal()], [Constraint.t()]) :: t()
-  def new(%Atom{} = head, body, constraints \\ [])
-      when is_list(body) and is_list(constraints) do
-    %__MODULE__{head: head, body: body, constraints: constraints}
+  @spec new(Atom.t(), [literal()], [Constraint.t()], keyword()) :: t()
+  def new(head, body, constraints \\ [], opts \\ [])
+
+  def new(%Atom{} = head, body, constraints, opts)
+      when is_list(body) and is_list(constraints) and is_list(opts) do
+    opts = Keyword.validate!(opts, [:group_by])
+
+    %__MODULE__{
+      head: head,
+      body: body,
+      constraints: constraints,
+      group_by: Keyword.get(opts, :group_by)
+    }
   end
 
   @doc """
