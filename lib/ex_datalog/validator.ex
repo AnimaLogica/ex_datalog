@@ -143,6 +143,7 @@ defmodule ExDatalog.Validator do
       acc
       |> check_rule_head(rule, rels, idx)
       |> check_rule_body(rule, rels, idx)
+      |> check_rule_constraint_terms(rule, idx)
     end)
   end
 
@@ -255,6 +256,34 @@ defmodule ExDatalog.Validator do
     end)
   end
 
+  defp check_rule_constraint_terms(errors, %Rule{constraints: constraints, body: body}, idx) do
+    constraint_terms =
+      Enum.flat_map(constraints, fn c -> [c.left, c.right, c.result] end)
+
+    callback_terms =
+      Enum.flat_map(body, fn
+        {:callback, cb} -> cb.args ++ [cb.result]
+        _ -> []
+      end)
+
+    (constraint_terms ++ callback_terms)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.reduce(errors, fn term, acc ->
+      if ExDatalog.Term.valid?(term) do
+        acc
+      else
+        [
+          Error.new(
+            :invalid_term,
+            %{rule_index: idx, term: inspect(term)},
+            "rule #{idx}: invalid term #{inspect(term)}"
+          )
+          | acc
+        ]
+      end
+    end)
+  end
+
   defp check_rule_types(errors, %Program{rules: rules, relations: rels}) do
     rules
     |> Enum.with_index()
@@ -263,6 +292,8 @@ defmodule ExDatalog.Validator do
       |> check_atom_types(rule.head, rels, %{rule_index: idx, position: :head})
       |> check_body_types(rule.body, rels, idx)
       |> check_variable_types(rule, rels, idx)
+      |> check_comparison_types(rule, rels, idx)
+      |> check_aggregate_input_types(rule, rels, idx)
     end)
   end
 
@@ -319,21 +350,14 @@ defmodule ExDatalog.Validator do
 
   defp check_term_type(errors, _term, _type, _rel, _col, _context), do: errors
 
-  defp check_variable_types(errors, %Rule{head: head, body: body}, rels, idx) do
-    occurrences =
-      atom_var_types(head, rels) ++
-        Enum.flat_map(body, fn
-          {:positive, atom} -> atom_var_types(atom, rels)
-          {:negative, atom} -> atom_var_types(atom, rels)
-          _ -> []
-        end)
+  defp check_variable_types(errors, %Rule{} = rule, rels, idx) do
+    inferred = inferred_var_types(rule, rels)
 
-    occurrences
-    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    inferred
     |> Enum.reduce(errors, fn {var, types}, acc ->
       concrete = types |> Enum.reject(&(&1 == :any)) |> Enum.uniq()
 
-      if length(concrete) > 1 do
+      if conflicting_types?(concrete) do
         [
           Error.new(
             :type_mismatch,
@@ -345,6 +369,138 @@ defmodule ExDatalog.Validator do
       else
         acc
       end
+    end)
+  end
+
+  defp inferred_var_types(%Rule{head: head, body: body, constraints: constraints}, rels) do
+    occurrences =
+      atom_var_types(head, rels) ++
+        Enum.flat_map(body, fn
+          {:positive, atom} -> atom_var_types(atom, rels)
+          {:negative, atom} -> atom_var_types(atom, rels)
+          _ -> []
+        end)
+
+    base = Enum.group_by(occurrences, &elem(&1, 0), &elem(&1, 1))
+
+    Enum.reduce(constraints, base, fn constraint, acc ->
+      add_constraint_result_type(acc, constraint)
+    end)
+  end
+
+  defp add_constraint_result_type(types, %ExDatalog.Constraint{op: op, result: {:var, name}})
+       when op in [:count, :count_distinct] do
+    Map.update(types, name, [:integer], &[:integer | &1])
+  end
+
+  defp add_constraint_result_type(types, %ExDatalog.Constraint{op: :avg, result: {:var, name}}) do
+    Map.update(types, name, [:decimal], &[:decimal | &1])
+  end
+
+  defp add_constraint_result_type(
+         types,
+         %ExDatalog.Constraint{op: op, left: left, result: {:var, name}}
+       )
+       when op in [:sum, :min, :max] do
+    case term_type(left, types) do
+      nil -> types
+      type -> Map.update(types, name, [type], &[type | &1])
+    end
+  end
+
+  defp add_constraint_result_type(
+         types,
+         %ExDatalog.Constraint{op: op, left: left, right: right, result: {:var, name}}
+       )
+       when op in [:add, :sub, :mul, :div] do
+    case arithmetic_result_type(term_type(left, types), term_type(right, types)) do
+      nil -> types
+      type -> Map.update(types, name, [type], &[type | &1])
+    end
+  end
+
+  defp add_constraint_result_type(types, _constraint), do: types
+
+  defp term_type({:var, name}, types) do
+    types
+    |> Map.get(name, [])
+    |> Enum.reject(&(&1 == :any))
+    |> Enum.uniq()
+    |> case do
+      [type] -> type
+      _ -> nil
+    end
+  end
+
+  defp term_type({:const, value}, _types), do: ExDatalog.Value.type_of(value)
+  defp term_type(_, _), do: nil
+
+  defp arithmetic_result_type(:integer, :integer), do: :integer
+  defp arithmetic_result_type(:decimal, :decimal), do: :decimal
+  defp arithmetic_result_type(:integer, :decimal), do: :decimal
+  defp arithmetic_result_type(:decimal, :integer), do: :decimal
+  defp arithmetic_result_type(_, _), do: nil
+
+  defp conflicting_types?(types), do: length(Enum.uniq(types)) > 1
+
+  defp check_comparison_types(errors, %Rule{constraints: constraints} = rule, rels, idx) do
+    types = inferred_var_types(rule, rels)
+
+    Enum.reduce(constraints, errors, fn
+      %ExDatalog.Constraint{op: op, left: left, right: right}, acc
+      when op in [:eq, :neq, :lt, :lte, :gt, :gte] ->
+        left_type = term_type(left, types)
+        right_type = term_type(right, types)
+
+        if comparable_types?(left_type, right_type) do
+          acc
+        else
+          [
+            Error.new(
+              :type_mismatch,
+              %{rule_index: idx, op: op, left: left_type, right: right_type},
+              "rule #{idx}: #{op} compares #{inspect(left_type)} with #{inspect(right_type)}"
+            )
+            | acc
+          ]
+        end
+
+      _, acc ->
+        acc
+    end)
+  end
+
+  defp comparable_types?(nil, _), do: true
+  defp comparable_types?(_, nil), do: true
+  defp comparable_types?(type, type), do: true
+  defp comparable_types?(:integer, :decimal), do: true
+  defp comparable_types?(:decimal, :integer), do: true
+  defp comparable_types?(:any, _), do: true
+  defp comparable_types?(_, :any), do: true
+  defp comparable_types?(_, _), do: false
+
+  defp check_aggregate_input_types(errors, %Rule{constraints: constraints} = rule, rels, idx) do
+    types = inferred_var_types(rule, rels)
+
+    Enum.reduce(constraints, errors, fn
+      %ExDatalog.Constraint{op: op, left: left}, acc when op in [:sum, :avg, :min, :max] ->
+        case term_type(left, types) do
+          type when type in [nil, :any, :integer, :decimal] ->
+            acc
+
+          type ->
+            [
+              Error.new(
+                :type_mismatch,
+                %{rule_index: idx, op: op, input: type},
+                "rule #{idx}: #{op} requires a numeric input, got #{inspect(type)}"
+              )
+              | acc
+            ]
+        end
+
+      _, acc ->
+        acc
     end)
   end
 

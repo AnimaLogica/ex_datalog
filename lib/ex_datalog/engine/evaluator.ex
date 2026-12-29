@@ -110,7 +110,7 @@ defmodule ExDatalog.Engine.Evaluator do
           [{tuple(), [{String.t(), tuple()}]}]
   def eval_rule_derivations(rule, full, delta, old, ctx \\ %ExDatalog.Constraint.Context{}) do
     if aggregate_rule?(rule) do
-      rule |> eval_aggregate_rule(full, ctx) |> Enum.map(&{&1, []})
+      eval_aggregate_derivations(rule, full, ctx)
     else
       eval_normal_derivations(rule, full, delta, old, ctx)
     end
@@ -176,6 +176,54 @@ defmodule ExDatalog.Engine.Evaluator do
     bindings
     |> Aggregate.group_and_reduce_many(group_vars, specs)
     |> Enum.map(&Join.project(rule.head, &1))
+  end
+
+  defp eval_aggregate_derivations(%IR.Rule{} = rule, full, ctx) do
+    aggregates = find_aggregates(rule.body)
+
+    joined = join_positive_body([%{}], rule.body, full)
+    filtered = apply_constraints(rule.body, joined, ctx)
+    with_callbacks = apply_callbacks(rule.body, filtered, ctx)
+    bindings = apply_negation(rule.body, with_callbacks, full)
+
+    result_vars =
+      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{result: {:var, name}} -> name end)
+
+    group_vars =
+      case Map.get(rule.metadata, :group_by) do
+        vars when is_list(vars) and vars != [] -> vars
+        _ -> aggregate_group_vars(rule.head, result_vars)
+      end
+
+    specs =
+      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{
+                                op: op,
+                                left: {:var, input_var},
+                                result: {:var, result_var}
+                              } ->
+        {op, input_var, result_var}
+      end)
+
+    bindings
+    |> Enum.group_by(fn binding -> Map.take(binding, group_vars) end)
+    |> Enum.map(fn {group, group_bindings} ->
+      reduced =
+        group_bindings
+        |> Aggregate.group_and_reduce_many(group_vars, specs)
+        |> hd()
+
+      tuple = Join.project(rule.head, reduced)
+
+      evidence = %{
+        ops: Enum.map(specs, &elem(&1, 0)),
+        group: group,
+        input_count: length(group_bindings),
+        completeness: :complete,
+        witnesses: :not_retained
+      }
+
+      {tuple, [], evidence}
+    end)
   end
 
   defp find_aggregates(body) do
@@ -270,7 +318,7 @@ defmodule ExDatalog.Engine.Evaluator do
 
   defp step_callback({:ok, new_b}), do: {:cont, [new_b]}
   defp step_callback(:filter), do: {:halt, []}
-  defp step_callback({:error, error}), do: throw({:callback_error, error})
+  defp step_callback({:error, error}), do: throw({:evaluation_error, error})
 
   defp callback_opts(%ExDatalog.Constraint.Context{opts: opts}) when is_list(opts), do: opts
   defp callback_opts(_), do: []
@@ -398,6 +446,8 @@ defmodule ExDatalog.Engine.Evaluator do
     negative_atoms = for {:negative, atom} <- body, do: atom
 
     Enum.filter(bindings, fn binding ->
+      Deadline.check!()
+
       Enum.all?(negative_atoms, fn atom ->
         check_negative_atom(atom, binding, full)
       end)

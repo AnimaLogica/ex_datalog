@@ -4,12 +4,20 @@ defmodule ExDatalog.EvaluationError do
   that failed.
 
   `reason` is `:timeout`, `:iteration_limit`, `:callback_timeout`,
-  `:callback_exception`, `:callback_result`, or `:invalid_option`.
+  `:callback_exception`, `:callback_result`, `:invalid_option`,
+  `:invalid_parameters`, `:invalid_query`, `:incomplete_snapshot`,
+  `:type_mismatch`, `:arithmetic_limit`, or `:invalid_aggregate_input`.
+
+  `:invalid_option` is reserved for bad materialization or query options.
+  Query construction failures use `:invalid_query`. Parameter maps that do
+  not match the declared query use `:invalid_parameters`. A snapshot that
+  is incomplete or goal-scoped uses `:incomplete_snapshot`.
   """
 
   @enforce_keys [:reason]
   defexception [:reason, :stratum, :iterations, :elapsed_ms, :detail]
 
+  @typedoc "Evaluation failure reason. Example: `:timeout`."
   @type reason ::
           :timeout
           | :iteration_limit
@@ -17,7 +25,18 @@ defmodule ExDatalog.EvaluationError do
           | :callback_exception
           | :callback_result
           | :invalid_option
+          | :invalid_parameters
+          | :invalid_query
+          | :incomplete_snapshot
+          | :type_mismatch
+          | :arithmetic_limit
+          | :invalid_aggregate_input
 
+  @typedoc """
+  Structured evaluation error.
+
+  Example: `%ExDatalog.EvaluationError{reason: :timeout, stratum: 0, iterations: 3, elapsed_ms: 12, detail: nil}`.
+  """
   @type t :: %__MODULE__{
           reason: reason(),
           stratum: non_neg_integer() | nil,

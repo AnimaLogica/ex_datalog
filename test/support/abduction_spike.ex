@@ -198,6 +198,16 @@ defmodule ExDatalog.AbductionSpike do
       end) ->
         {:error, :candidate_outside_domain}
 
+      Enum.any?(candidates, fn {relation, tuple} ->
+        schema = Program.relation(program, relation)
+
+        tuple
+        |> Tuple.to_list()
+        |> Enum.zip(schema.types)
+        |> Enum.any?(fn {value, type} -> not ExDatalog.Value.matches_type?(value, type) end)
+      end) ->
+        {:error, :candidate_type_mismatch}
+
       true ->
         universe =
           candidates

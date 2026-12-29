@@ -35,7 +35,7 @@ computed value is an equality check and does not overwrite the binding.
 | `add/3` | result = left + right |
 | `sub/3` | result = left - right |
 | `mul/3` | result = left \* right |
-| `div/3` | result = div(left, right) |
+| `div/3` | result = left / right; Decimal division uses the evaluation context |
 
 ### Type Predicate Constraints
 
@@ -86,4 +86,13 @@ Constraints use IR terms for their operands:
 - `{:const, {:int, 42}}` — a constant integer
 - `{:const, {:atom, :alice}}` — a constant atom
 - `{:const, {:str, "hello"}}` — a constant string
+- `{:const, {:decimal, decimal}}` — a constant Decimal
 - `:wildcard` — matches any value without binding
+
+## Aggregates
+
+`count`, `sum`, `min`, `max`, `avg`, and `count_distinct` reduce a group.
+Several aggregates may share one grouping pass. `avg` returns a Decimal.
+`sum` keeps the input numeric domain. Mixed integer and Decimal input is
+rejected. Integer and Decimal values may be compared and combined; the
+integer is promoted.

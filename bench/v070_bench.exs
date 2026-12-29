@@ -53,7 +53,50 @@ multi_agg =
     Rule.new(
       Atom.new("summary", [Term.var("D"), Term.var("N"), Term.var("S")]),
       [{:positive, Atom.new("trade", [Term.var("D"), Term.var("A")])}],
-      [Constraint.count(Term.var("A"), Term.var("N")), Constraint.sum(Term.var("A"), Term.var("S"))]
+      [
+        Constraint.count(Term.var("A"), Term.var("N")),
+        Constraint.sum(Term.var("A"), Term.var("S"))
+      ]
+    )
+  )
+
+wildcard_program =
+  Enum.reduce(
+    1..700,
+    Program.new()
+    |> Program.add_relation("item", [:integer, :atom])
+    |> Program.add_relation("seen", [:atom]),
+    fn i, acc ->
+      Program.add_fact(acc, "item", [i, :a])
+    end
+  )
+  |> Program.add_rule(
+    Rule.new(
+      Atom.new("seen", [Term.var("D")]),
+      [{:positive, Atom.new("item", [:wildcard, Term.var("D")])}]
+    )
+  )
+
+separate_aggs =
+  Program.new()
+  |> Program.add_relation("trade", [:atom, :decimal])
+  |> Program.add_relation("counts", [:atom, :integer])
+  |> Program.add_relation("sums", [:atom, :decimal])
+  |> Program.add_fact("trade", [:a, Decimal.new("10.00")])
+  |> Program.add_fact("trade", [:a, Decimal.new("10.0")])
+  |> Program.add_fact("trade", [:b, Decimal.new("3")])
+  |> Program.add_rule(
+    Rule.new(
+      Atom.new("counts", [Term.var("D"), Term.var("N")]),
+      [{:positive, Atom.new("trade", [Term.var("D"), Term.var("A")])}],
+      [Constraint.count(Term.var("A"), Term.var("N"))]
+    )
+  )
+  |> Program.add_rule(
+    Rule.new(
+      Atom.new("sums", [Term.var("D"), Term.var("S")]),
+      [{:positive, Atom.new("trade", [Term.var("D"), Term.var("A")])}],
+      [Constraint.sum(Term.var("A"), Term.var("S"))]
     )
   )
 
@@ -78,6 +121,8 @@ Benchee.run(
     end,
     "decimal_sum" => fn -> {:ok, _} = ExDatalog.materialize(decimal_program) end,
     "multi_aggregate" => fn -> {:ok, _} = ExDatalog.materialize(multi_agg) end,
+    "separate_aggregates" => fn -> {:ok, _} = ExDatalog.materialize(separate_aggs) end,
+    "wildcard_scan" => fn -> {:ok, _} = ExDatalog.materialize(wildcard_program) end,
     "query_snapshot" => fn ->
       {:ok, _} = ExDatalog.query(integer_knowledge, query, %{start: :n1})
     end,

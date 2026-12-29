@@ -83,6 +83,12 @@ defmodule ExDatalog.Constraints.Arithmetic do
       end
 
     bind_or_check(binding, name, ExDatalog.Value.canonical(result))
+  rescue
+    ArgumentError ->
+      throw(
+        {:evaluation_error,
+         %ExDatalog.EvaluationError{reason: :arithmetic_limit, detail: :arithmetic_limit}}
+      )
   end
 
   defp to_decimal(value) when is_integer(value),

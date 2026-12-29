@@ -1,7 +1,14 @@
 defmodule ExDatalog.QueryTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias ExDatalog.{Atom, Constraint, Program, Query, Rule, Term}
+
+  defmodule CountTick do
+    def tick(_x) do
+      :ets.update_counter(:query_snapshot_count, :n, 1)
+      true
+    end
+  end
 
   defmodule Family do
     use ExDatalog.Schema
@@ -112,20 +119,53 @@ defmodule ExDatalog.QueryTest do
   test "rejects missing, extra, and wrong-type parameters" do
     program = ancestor_program()
 
-    assert {:error, %ExDatalog.EvaluationError{}} =
+    assert {:error, %ExDatalog.EvaluationError{reason: :invalid_parameters}} =
              ExDatalog.query(program, descendants_query(), %{})
 
-    assert {:error, %ExDatalog.EvaluationError{}} =
+    assert {:error, %ExDatalog.EvaluationError{reason: :invalid_parameters}} =
              ExDatalog.query(program, descendants_query(), %{"who" => :alice, "extra" => 1})
 
-    assert {:error, %ExDatalog.EvaluationError{}} =
+    assert {:error, %ExDatalog.EvaluationError{reason: :invalid_parameters}} =
              ExDatalog.query(program, descendants_query(), %{"who" => "alice"})
   end
 
   test "querying a snapshot does not rerun base rules" do
-    {:ok, knowledge} = ExDatalog.materialize(ancestor_program())
+    table = :ets.new(:query_snapshot_count, [:named_table, :public, :set])
+    :ets.insert(table, {:n, 0})
+
+    program =
+      Program.new()
+      |> Program.add_relation("parent", [:atom, :atom])
+      |> Program.add_relation("ancestor", [:atom, :atom])
+      |> Program.add_fact("parent", [:alice, :bob])
+      |> Program.add_fact("parent", [:bob, :carol])
+      |> Program.add_rule(
+        Rule.new(
+          Atom.new("ancestor", [Term.var("X"), Term.var("Y")]),
+          [
+            {:positive, Atom.new("parent", [Term.var("X"), Term.var("Y")])},
+            {:callback, ExDatalog.Callback.new(__MODULE__.CountTick, :tick, [Term.var("X")])}
+          ]
+        )
+      )
+      |> Program.add_rule(
+        Rule.new(
+          Atom.new("ancestor", [Term.var("X"), Term.var("Z")]),
+          [
+            {:positive, Atom.new("parent", [Term.var("X"), Term.var("Y")])},
+            {:positive, Atom.new("ancestor", [Term.var("Y"), Term.var("Z")])}
+          ]
+        )
+      )
+
+    {:ok, knowledge} = ExDatalog.materialize(program)
+    [{:n, after_materialize}] = :ets.lookup(table, :n)
+    assert after_materialize > 0
+
     {:ok, result} = ExDatalog.query(knowledge, descendants_query(), %{"who" => :alice})
     assert result == MapSet.new([{:bob}, {:carol}])
+    assert :ets.lookup(table, :n) == [{:n, after_materialize}]
+    :ets.delete(table)
   end
 
   test "rejects an incomplete snapshot" do
@@ -134,7 +174,8 @@ defmodule ExDatalog.QueryTest do
     assert {:partial, knowledge, _} =
              ExDatalog.materialize(program, max_iterations: 1, on_incomplete: :partial)
 
-    assert {:error, %ExDatalog.EvaluationError{detail: :incomplete_snapshot}} =
+    assert {:error,
+            %ExDatalog.EvaluationError{reason: :incomplete_snapshot, detail: :incomplete_snapshot}} =
              ExDatalog.query(knowledge, descendants_query(), %{"who" => :alice})
   end
 
@@ -142,8 +183,11 @@ defmodule ExDatalog.QueryTest do
     {:ok, knowledge} =
       ExDatalog.materialize(ancestor_program(), goal: {"ancestor", [:alice, :_]})
 
-    assert {:error, %ExDatalog.EvaluationError{detail: :goal_scoped_snapshot}} =
-             ExDatalog.query(knowledge, descendants_query(), %{"who" => :alice})
+    assert {:error,
+            %ExDatalog.EvaluationError{
+              reason: :incomplete_snapshot,
+              detail: :goal_scoped_snapshot
+            }} = ExDatalog.query(knowledge, descendants_query(), %{"who" => :alice})
   end
 
   test "negation and constraints work in a query body" do

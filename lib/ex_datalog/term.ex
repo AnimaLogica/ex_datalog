@@ -174,7 +174,7 @@ defmodule ExDatalog.Term do
   def valid?({:var, name}) when is_binary(name) and byte_size(name) > 0, do: true
   def valid?({:const, v}) when is_integer(v) or is_binary(v) or is_atom(v), do: true
   def valid?({:const, %Decimal{} = v}), do: ExDatalog.Value.supported_ground?(v)
-  def valid?({:const, v}) when is_list(v), do: true
+  def valid?({:const, v}) when is_list(v), do: ExDatalog.Value.supported_ground?(v)
   def valid?(:wildcard), do: true
   def valid?(_), do: false
 

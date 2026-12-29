@@ -485,17 +485,34 @@ defmodule ExDatalog.Constraint do
 
   @doc """
   Constructs an `avg` aggregate. Integer or Decimal inputs return a Decimal.
+
+  ## Examples
+
+      iex> ExDatalog.Constraint.avg(ExDatalog.Term.var("X"), ExDatalog.Term.var("M"))
+      %ExDatalog.Constraint{op: :avg, left: {:var, "X"}, right: nil, result: {:var, "M"}}
   """
   @spec avg(Term.t(), Term.t()) :: t()
   def avg(input, result), do: aggregate(:avg, input, result)
 
   @doc """
   Constructs a `count_distinct` aggregate over canonical input values.
+
+  ## Examples
+
+      iex> ExDatalog.Constraint.count_distinct(ExDatalog.Term.var("X"), ExDatalog.Term.var("N"))
+      %ExDatalog.Constraint{op: :count_distinct, left: {:var, "X"}, right: nil, result: {:var, "N"}}
   """
   @spec count_distinct(Term.t(), Term.t()) :: t()
   def count_distinct(input, result), do: aggregate(:count_distinct, input, result)
 
-  @doc "Aggregate operators supported by the engine."
+  @doc """
+  Aggregate operators supported by the engine.
+
+  ## Examples
+
+      iex> :avg in ExDatalog.Constraint.aggregate_ops()
+      true
+  """
   @spec aggregate_ops() :: [:avg | :count | :count_distinct | :max | :min | :sum, ...]
   def aggregate_ops, do: @aggregate_ops
 

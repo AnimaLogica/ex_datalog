@@ -118,6 +118,34 @@ defmodule PositionsPnLTest do
     assert reference.books[:alpha] == :incomplete
   end
 
+  test "fractional prices stay exact" do
+    trades = [
+      {:t1, :alpha, :xyz, :buy, Decimal.new("1.5"), Decimal.new("10.25"), 1},
+      {:t2, :alpha, :xyz, :sell, Decimal.new("0.5"), Decimal.new("11.75"), 2}
+    ]
+
+    marks = [{:xyz, Decimal.new("12.50")}]
+    allocations = PositionsPnL.allocate_fifo(trades)
+    {:ok, knowledge} = PositionsPnL.materialize(trades, marks, allocations)
+    reference = PositionsPnL.reference(trades, marks, allocations)
+    assert datalog_instruments(knowledge) == reference_instruments(reference)
+  end
+
+  test "an unpriced book other than Alpha is incomplete" do
+    trades = [
+      {:t1, :gamma, :abc, :buy, Decimal.new("4"), Decimal.new("9.00"), 1}
+    ]
+
+    marks = []
+    allocations = []
+    {:ok, knowledge} = PositionsPnL.materialize(trades, marks, allocations)
+    reference = PositionsPnL.reference(trades, marks, allocations)
+
+    assert MapSet.member?(Knowledge.get(knowledge, "unpriced"), {:gamma, :abc})
+    refute Map.has_key?(PositionsPnL.book_totals(knowledge), :gamma)
+    assert reference.books[:gamma] == :incomplete
+  end
+
   test "business-key validation rejects conflicting duplicates, oversells, and bad marks" do
     {trades, marks, allocations} = golden()
 
@@ -161,14 +189,56 @@ defmodule PositionsPnLTest do
 
     assert MapSet.member?(rows, {:xyz, PositionsPnL.d("30"), PositionsPnL.d("620")})
 
-    explanation =
-      ExDatalog.Explain.explain(
-        knowledge,
-        "realized_contrib",
-        {:t3, :t1, :alpha, :xyz, PositionsPnL.d("500")}
-      )
+    assert {:ok, explanation} =
+             ExDatalog.Explain.explain(
+               knowledge,
+               "realized_contrib",
+               {:t3, :t1, :alpha, :xyz, PositionsPnL.d("500")}
+             )
 
-    assert explanation
+    assert explanation.rule_id != nil
+    assert {"lot_allocation", {:t3, :t1, PositionsPnL.d("100")}} in explanation.grounds
+
+    assert {"sell", {:t3, :alpha, :xyz, PositionsPnL.d("120"), PositionsPnL.d("15")}} in explanation.grounds
+
+    assert {"buy", {:t1, :alpha, :xyz, PositionsPnL.d("100"), PositionsPnL.d("10")}} in explanation.grounds
+  end
+
+  test "Livebook rules match the example source" do
+    example = File.read!(Path.expand("../../examples/positions_pnl.ex", __DIR__))
+    livebook = File.read!(Path.expand("../../livebooks/positions_pnl.livemd", __DIR__))
+
+    start =
+      example
+      |> String.split("defmodule Rules do")
+      |> Enum.at(1)
+      |> String.split("\n  end\n\n  @golden_trades")
+      |> hd()
+
+    assert livebook =~ "defmodule PositionsPnL.Rules do"
+    assert livebook =~ "rule remaining_lot(BuyId, Book, Inst, Rem, Price)"
+    assert livebook =~ "query :positions_above, book: :atom, threshold: :decimal"
+
+    normalize = fn text ->
+      text
+      |> String.split("\n")
+      |> Enum.map(&String.trim/1)
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.join("\n")
+    end
+
+    example_rules = normalize.(start)
+
+    livebook_rules =
+      livebook
+      |> String.split("defmodule PositionsPnL.Rules do")
+      |> Enum.at(1)
+      |> String.split("\n```")
+      |> hd()
+      |> normalize.()
+      |> String.replace_suffix("\nend", "")
+
+    assert livebook_rules == example_rules
   end
 
   test "extracted golden script agrees with the fixture" do

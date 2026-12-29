@@ -50,8 +50,33 @@ defmodule ExDatalog.M2AggregatesTest do
     {:ok, knowledge} = ExDatalog.materialize(desk_program())
     rows = Knowledge.get(knowledge, "summary")
 
-    assert {:a, 3, 2, d("45"), d("15"), d("10"), d("25")} in rows
-    assert {:b, 1, 1, d("-5"), d("-5"), d("-5"), d("-5")} in rows
+    trades =
+      [
+        {:t1, :a, d("10.00")},
+        {:t2, :a, d("10.0")},
+        {:t3, :a, d("25.00")},
+        {:t4, :b, d("-5.00")},
+        {:t1, :a, d("10.00")}
+      ]
+      |> Enum.uniq()
+
+    expected =
+      trades
+      |> Enum.group_by(&elem(&1, 1))
+      |> Enum.map(fn {desk, group} ->
+        amounts = Enum.map(group, &elem(&1, 2))
+        distinct = amounts |> Enum.map(&Value.canonical/1) |> MapSet.new() |> MapSet.size()
+        total = Enum.reduce(amounts, Decimal.new(0), &Decimal.add/2)
+        average = Decimal.div(total, Decimal.new(length(amounts)))
+        min = Enum.min_by(amounts, & &1, fn a, b -> Decimal.compare(a, b) != :gt end)
+        max = Enum.max_by(amounts, & &1, fn a, b -> Decimal.compare(a, b) != :lt end)
+
+        {desk, length(group), distinct, Value.canonical(total), Value.canonical(average),
+         Value.canonical(min), Value.canonical(max)}
+      end)
+      |> MapSet.new()
+
+    assert rows == expected
   end
 
   test "B6 rejects a constraint that uses an aggregate output" do
@@ -114,7 +139,7 @@ defmodule ExDatalog.M2AggregatesTest do
     assert Enum.any?(errors, &(&1.kind == :unstratified_aggregate))
   end
 
-  test "anonymous columns still count both rows" do
+  test "anonymous columns still count both rows with explain on and off" do
     program =
       Program.new()
       |> Program.add_relation("trade", [:any, :atom, :integer])
@@ -129,7 +154,9 @@ defmodule ExDatalog.M2AggregatesTest do
         )
       )
 
-    {:ok, knowledge} = ExDatalog.materialize(program)
-    assert {:a, 20} in Knowledge.get(knowledge, "total")
+    {:ok, plain} = ExDatalog.materialize(program, explain: false)
+    {:ok, explained} = ExDatalog.materialize(program, explain: true)
+    assert {:a, 20} in Knowledge.get(plain, "total")
+    assert Knowledge.get(plain, "total") == Knowledge.get(explained, "total")
   end
 end

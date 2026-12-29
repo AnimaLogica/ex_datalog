@@ -602,7 +602,7 @@ Before the rules run, the engine knows about three basic facts (which we fed it 
 
 <!-- livebook:{"force_markdown":true} -->
 
-```elixir
+```text
     {"tainted", [:Node]},
     [{:positive, {"source", [:Node]}}]
 ```
@@ -615,7 +615,7 @@ How it works: This is the starting point. It looks at all our facts and says, "A
 
 <!-- livebook:{"force_markdown":true} -->
 
-```elixir
+```text
   {"tainted", [:To]},
   [
     {:positive, {"tainted", [:From]}},
@@ -636,7 +636,7 @@ How it works: This is the engine's superpower. Because it's a recursive rule, th
 
 <!-- livebook:{"force_markdown":true} -->
 
-```elixir
+```text
 {"vulnerability", [:Sink]},
 [
   {:positive, {"sink", [:Sink]}},
@@ -652,7 +652,7 @@ How it works: After the "infection" finishes spreading in Rule 2, this rule chec
 
 <!-- livebook:{"force_markdown":true} -->
 
-```elixir
+```text
     {"safe_flow", [:From, :To]},
     [
       # Look at every data flow we know about

@@ -305,7 +305,7 @@ Two kinds:
 
 The engine enforces **timeout** (default 100 ms, configurable via
 `:callback_timeout_ms`) and **exception isolation** — a callback that times out
-or raises simply filters the binding.
+or raises returns an evaluation error by default.
 
 ### Boolean filter predicate
 
@@ -408,8 +408,10 @@ Knowledge.get(knowledge, "doubled") |> MapSet.to_list() |> Enum.sort()
 
 ### Exception and timeout isolation
 
-Callbacks that raise or exceed the timeout are silently filtered — the evaluator
-never crashes.
+By default, a callback that raises or exceeds the timeout returns
+`{:error, %ExDatalog.EvaluationError{}}`. Pass `callback_error: :filter` to
+drop the binding instead. Filtering is unsafe for negative authorization
+rules, because a failed callback then looks like a missing fact.
 
 ```elixir
 defmodule UnsafePredicates do
@@ -438,15 +440,15 @@ defmodule BoomTest do
   end
 end
 
-# Raising callback — all bindings filtered
-{:ok, knowledge} = BoomTest.materialize()
-Knowledge.size(knowledge, "ok")
+# Raising callback — default is an evaluation error
+{:error, error} = BoomTest.materialize()
+error.reason
 ```
 
 <!-- livebook:{"output":true} -->
 
 ```
-0
+:callback_exception
 ```
 
 ```elixir
@@ -471,8 +473,12 @@ defmodule SlowTest do
   end
 end
 
-# Slow callback — filtered by 50 ms timeout
-{:ok, knowledge} = SlowTest.materialize(callback_timeout_ms: 50)
+# Slow callback — default is an evaluation error
+{:error, error} = SlowTest.materialize(callback_timeout_ms: 50)
+error.reason
+
+# Opt in to the v0.6 filter behavior
+{:ok, knowledge} = SlowTest.materialize(callback_timeout_ms: 50, callback_error: :filter)
 Knowledge.size(knowledge, "ok")
 ```
 

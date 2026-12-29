@@ -12,6 +12,9 @@ defmodule ExDatalog.Constraints.Aggregate do
   domains are rejected. An empty input produces no group.
   """
 
+  alias ExDatalog.Engine.Deadline
+  alias ExDatalog.Value
+
   @behaviour ExDatalog.Constraint
 
   @dialyzer {:nowarn_function, evaluate: 3}
@@ -39,26 +42,46 @@ defmodule ExDatalog.Constraints.Aggregate do
     group_and_reduce_many(bindings, group_vars, [{op, input_var, result_var}])
   end
 
+  @doc """
+  Groups bindings and reduces several aggregates in one pass.
+
+  `aggregates` is a list of `{op, input_var, result_var}` triples.
+  """
   @spec group_and_reduce_many([map()], [String.t()], [{atom(), String.t(), String.t()}]) ::
           [map()]
   def group_and_reduce_many(bindings, group_vars, aggregates) do
     bindings
-    |> Enum.group_by(fn binding -> Map.take(binding, group_vars) end)
+    |> Enum.with_index()
+    |> Enum.group_by(fn {binding, idx} ->
+      maybe_deadline(idx)
+      Map.take(binding, group_vars)
+    end)
     |> Enum.map(fn {_key, group} ->
+      group = Enum.map(group, &elem(&1, 0))
       Enum.reduce(aggregates, hd(group), &put_aggregate(&1, &2, group))
     end)
   end
 
   defp put_aggregate({op, input_var, result_var}, acc, group) do
-    values = Enum.map(group, fn b -> Map.fetch!(b, input_var) end)
+    values =
+      group
+      |> Enum.with_index()
+      |> Enum.map(fn {binding, idx} ->
+        maybe_deadline(idx)
+        Map.fetch!(binding, input_var)
+      end)
+
     Map.put(acc, result_var, compute(op, values))
   end
+
+  defp maybe_deadline(idx) when rem(idx, 256) == 0, do: Deadline.check!()
+  defp maybe_deadline(_idx), do: :ok
 
   defp compute(:count, values), do: length(values)
 
   defp compute(:count_distinct, values) do
     values
-    |> Enum.map(&ExDatalog.Value.canonical/1)
+    |> Enum.map(&Value.canonical/1)
     |> MapSet.new()
     |> MapSet.size()
   end
@@ -74,8 +97,8 @@ defmodule ExDatalog.Constraints.Aggregate do
         Enum.reduce(values, 0, &+/2)
 
       :decimal ->
-        Enum.reduce(values, ExDatalog.Value.decimal_from_integer(0), fn v, acc ->
-          ExDatalog.Value.exact_add(acc, to_decimal(v))
+        Enum.reduce(values, Value.decimal_from_integer(0), fn v, acc ->
+          Value.exact_add(acc, to_decimal(v))
         end)
     end
   end
@@ -104,11 +127,11 @@ defmodule ExDatalog.Constraints.Aggregate do
 
     sum =
       case domain do
-        :integer -> ExDatalog.Value.decimal_from_integer(Enum.sum(values))
+        :integer -> Value.decimal_from_integer(Enum.sum(values))
         :decimal -> reduce_sum(values)
       end
 
-    ExDatalog.Value.canonical(Decimal.div(sum, Decimal.new(count)))
+    Value.canonical(Decimal.div(sum, Decimal.new(count)))
   end
 
   defp numeric_domain(values) do
@@ -120,10 +143,16 @@ defmodule ExDatalog.Constraints.Aggregate do
         :decimal
 
       true ->
-        raise ArgumentError, "aggregate requires homogeneous integer or Decimal inputs"
+        throw(
+          {:evaluation_error,
+           %ExDatalog.EvaluationError{
+             reason: :invalid_aggregate_input,
+             detail: :invalid_aggregate_input
+           }}
+        )
     end
   end
 
-  defp to_decimal(value) when is_integer(value), do: ExDatalog.Value.decimal_from_integer(value)
-  defp to_decimal(%Decimal{} = value), do: ExDatalog.Value.canonical(value)
+  defp to_decimal(value) when is_integer(value), do: Value.decimal_from_integer(value)
+  defp to_decimal(%Decimal{} = value), do: Value.canonical(value)
 end

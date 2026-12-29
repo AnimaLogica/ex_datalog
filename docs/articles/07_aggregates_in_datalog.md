@@ -37,14 +37,7 @@ ExDatalog ships six aggregate operators. They live in the same `@aggregate_ops` 
 | `Constraint.avg(input, result)` | `:avg` | Decimal average |
 | `Constraint.count_distinct(input, result)` | `:count_distinct` | distinct input count |
 
-The reducer itself is a four-clause function in `ExDatalog.Constraints.Aggregate`:
-
-```elixir
-defp compute(:count, values), do: length(values)
-defp compute(:sum, values), do: Enum.sum(values)
-defp compute(:min, values), do: Enum.min(values)
-defp compute(:max, values), do: Enum.max(values)
-```
+The reducer in `ExDatalog.Constraints.Aggregate` covers six operators: `count`, `sum`, `min`, `max`, `avg`, and `count_distinct`. Several aggregates in one rule share a single grouping pass.
 
 `count` works on any group; `count` of employees is the size of the group regardless of the input variable's type. `sum`, `min`, `max`, and `avg` accept integers or Decimals of one numeric domain. Mixed numeric domains are rejected. `avg` returns a Decimal. Because aggregates are stratified above their inputs (see below), the input list is fully materialized and final before the reducer runs.
 
@@ -106,7 +99,7 @@ iex> ExDatalog.Constraint.max({:var, "Score"}, {:var, "Highest"})
 %ExDatalog.Constraint{op: :max, left: {:var, "Score"}, right: nil, result: {:var, "Highest"}}
 ```
 
-All four constructors route through the private `aggregate/3` helper, which is what distinguishes an aggregate structurally from a comparison: `right` is always `nil`, and `result` is always a `{:var, name}` tuple. The validity check enforces this:
+All six constructors (`count`, `sum`, `min`, `max`, `avg`, `count_distinct`) route through the private `aggregate/3` helper, which is what distinguishes an aggregate structurally from a comparison: `right` is always `nil`, and `result` is always a `{:var, name}` tuple. The validity check enforces this:
 
 ```elixir
 defp valid_right?(op, nil) when op in @type_ops or op in @aggregate_ops, do: true

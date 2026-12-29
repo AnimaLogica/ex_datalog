@@ -21,49 +21,113 @@ defmodule ExDatalog.Constraints.BeamCallback do
   return value to `name`, or check equality when `name` is already bound.
   """
 
+  alias ExDatalog.Engine.Deadline
+  alias ExDatalog.EvaluationError
   alias ExDatalog.IR
+  alias ExDatalog.Value
 
   @default_timeout_ms 100
 
   @doc """
   Applies a callback against a binding.
 
-  Returns `{:ok, binding}` (boolean true, or value bound) or `:filter`
-  (boolean false, unbound argument, timeout, or exception).
+  Returns `{:ok, binding}` (boolean true, or value bound), `:filter`
+  (boolean false or unbound argument), or `{:error, error}` when the
+  callback times out, raises, or returns an invalid result. Pass
+  `callback_error: :filter` to turn those failures into `:filter`.
   """
   @spec apply_callback(IR.Callback.t(), map(), keyword()) ::
           {:ok, map()} | :filter | {:error, ExDatalog.EvaluationError.t()}
   def apply_callback(
-        %IR.Callback{module: m, function: f, args: arg_terms, result: result},
+        %IR.Callback{module: m, function: f, args: arg_terms, result: result} = callback,
         binding,
         opts
       ) do
     case resolve_args(arg_terms, binding) do
       {:ok, args} ->
-        timeout = Keyword.get(opts, :callback_timeout_ms, @default_timeout_ms)
+        case check_arg_types(callback, args) do
+          :ok ->
+            apply_resolved(m, f, args, result, binding, opts)
 
-        case safe_apply(m, f, args, timeout) do
-          {:ok, true} when result == nil ->
-            {:ok, binding}
-
-          {:ok, false} when result == nil ->
-            :filter
-
-          {:ok, value} when result != nil ->
-            bind_result(binding, result, value)
-
-          {:ok, other} ->
-            callback_failure(opts, :callback_result, other)
-
-          {:error, :timeout} ->
-            callback_failure(opts, :callback_timeout, {m, f})
-
-          {:error, reason} ->
-            callback_failure(opts, :callback_exception, reason)
+          {:error, error} ->
+            {:error, error}
         end
 
       :unbound ->
         :filter
+    end
+  end
+
+  defp apply_resolved(m, f, args, result, binding, opts) do
+    timeout = callback_wait_ms(opts)
+
+    case safe_apply(m, f, args, timeout) do
+      {:ok, true} when result == nil ->
+        {:ok, binding}
+
+      {:ok, false} when result == nil ->
+        :filter
+
+      {:ok, value} when result != nil ->
+        bind_result(binding, result, value, opts)
+
+      {:ok, other} ->
+        callback_failure(opts, :callback_result, other)
+
+      {:error, :timeout} ->
+        if overall_timeout_expired?() do
+          throw({:eval_timeout})
+        else
+          callback_failure(opts, :callback_timeout, {m, f})
+        end
+
+      {:error, reason} ->
+        callback_failure(opts, :callback_exception, reason)
+    end
+  end
+
+  defp callback_wait_ms(opts) do
+    configured = Keyword.get(opts, :callback_timeout_ms, @default_timeout_ms)
+
+    case Deadline.remaining_ms() do
+      nil -> configured
+      0 -> throw({:eval_timeout})
+      left -> min(configured, left)
+    end
+  end
+
+  defp overall_timeout_expired? do
+    case Deadline.remaining_ms() do
+      0 -> true
+      _ -> false
+    end
+  end
+
+  defp check_arg_types(%IR.Callback{arg_types: nil}, _args), do: :ok
+
+  defp check_arg_types(%IR.Callback{arg_types: types, module: m, function: f}, args)
+       when is_list(types) do
+    mismatch =
+      args
+      |> Enum.zip(types)
+      |> Enum.with_index()
+      |> Enum.find(fn {{value, type}, _idx} -> not Value.matches_type?(value, type) end)
+
+    case mismatch do
+      nil ->
+        :ok
+
+      {{value, type}, idx} ->
+        {:error,
+         %EvaluationError{
+           reason: :type_mismatch,
+           detail: %{
+             callback: {m, f},
+             argument: idx,
+             expected: type,
+             actual: Value.type_of(value)
+           }
+         }}
     end
   end
 
@@ -80,11 +144,21 @@ defmodule ExDatalog.Constraints.BeamCallback do
     end
   end
 
-  defp bind_result(binding, {:var, name}, value) do
+  defp bind_result(binding, {:var, name}, value, opts) do
+    if Value.supported_ground?(value) do
+      put_canonical(binding, name, Value.canonical(value))
+    else
+      callback_failure(opts, :callback_result, value)
+    end
+  end
+
+  defp put_canonical(binding, name, canonical) do
     case Map.fetch(binding, name) do
-      {:ok, ^value} -> {:ok, binding}
-      {:ok, _other} -> :filter
-      :error -> {:ok, Map.put(binding, name, value)}
+      {:ok, bound} ->
+        if Value.equal?(bound, canonical), do: {:ok, binding}, else: :filter
+
+      :error ->
+        {:ok, Map.put(binding, name, canonical)}
     end
   end
 
@@ -95,14 +169,14 @@ defmodule ExDatalog.Constraints.BeamCallback do
 
       :error ->
         {:error,
-         %ExDatalog.EvaluationError{
+         %EvaluationError{
            reason: reason,
            detail: detail
          }}
 
       other ->
         {:error,
-         %ExDatalog.EvaluationError{
+         %EvaluationError{
            reason: :callback_result,
            detail: {:invalid_callback_error, other}
          }}
@@ -119,7 +193,8 @@ defmodule ExDatalog.Constraints.BeamCallback do
 
   # Run the callback in an unlinked, monitored process so that a raise or
   # exit inside the callback does not propagate to (or kill) the evaluator.
-  # A crash or timeout is reported as `{:error, _}` and filters the binding.
+  # A crash or timeout is reported as `{:error, _}` and becomes an evaluation
+  # error unless `callback_error: :filter` is set.
   defp safe_apply(module, function, args, timeout_ms) do
     parent = self()
     ref = make_ref()

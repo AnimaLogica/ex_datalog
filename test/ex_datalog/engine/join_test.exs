@@ -1,7 +1,7 @@
 defmodule ExDatalog.Engine.JoinTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
-  alias ExDatalog.Engine.Join
+  alias ExDatalog.Engine.{Deadline, Join}
 
   describe "match_tuple/3" do
     test "matches variables and extends binding" do
@@ -129,6 +129,17 @@ defmodule ExDatalog.Engine.JoinTest do
       bindings = [%{"X" => :alice}]
       result = Join.join_indexed(bindings, terms, index, [0])
       assert result == []
+    end
+  end
+
+  test "join checks the evaluation deadline" do
+    Deadline.put(System.monotonic_time(:millisecond) - 1)
+
+    try do
+      assert catch_throw(Join.join([%{"X" => :alice}], [{:var, "X"}], [{:alice}])) ==
+               {:eval_timeout}
+    after
+      Deadline.clear()
     end
   end
 end

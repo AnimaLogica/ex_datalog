@@ -148,6 +148,15 @@ defmodule ExDatalog.AbductionSpikeTest do
     assert impossible.status == :impossible
   end
 
+  test "a wrongly typed candidate is rejected before search" do
+    program = AbductionSpike.eligibility_program()
+
+    assert %{status: :error, stats: %{reason: :candidate_type_mismatch}} =
+             AbductionSpike.abduce(program, {"eligible", {:alice}},
+               abducibles: %{"residency_verified" => [{"alice"}]}
+             )
+  end
+
   test "hypotheses verify by forward materialization and stay subset-minimal" do
     program = AbductionSpike.eligibility_program()
 

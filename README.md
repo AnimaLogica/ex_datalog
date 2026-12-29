@@ -49,7 +49,7 @@ It continues to influence modern databases, compilers, static analysis tools, kn
 - **Provenance / derivation explain** (`explain: true`)
 - **Telemetry** integration (`:telemetry` events for query/planner lifecycle)
 - **Deterministic**: same program + same facts = same result regardless of backend
-- 1,103 tests, 0 failures, credo clean
+- 1,306 tests, 0 failures, credo clean
 
 ## Installation
 
@@ -258,7 +258,7 @@ defmodule DeptStats do
   fact(emp(:carol, :sales))
 
   rule dept_count(D, N) do
-    emp(_, D)
+    emp(E, D)
     count(E, N)
   end
 end
@@ -309,6 +309,58 @@ Value-returning callbacks bind a result variable:
 
 ```elixir
 predicate :length_of, StringLength, :compute, [:atom], :value
+```
+
+### Decimal values
+
+Decimal facts keep exact identity. `1.0` and `1.00` are the same fact:
+
+```elixir
+alias ExDatalog.{Program, Knowledge}
+
+{:ok, knowledge} =
+  Program.new()
+  |> Program.add_relation("price", [:decimal])
+  |> Program.add_fact("price", [Decimal.new("10.00")])
+  |> ExDatalog.materialize()
+
+Knowledge.get(knowledge, "price")
+#=> MapSet.new([{Decimal.new("10")}])
+```
+
+### Parameterized queries
+
+`ExDatalog.query/4` binds parameters and returns a set of projected tuples:
+
+```elixir
+alias ExDatalog.{Program, Query, Atom, Term}
+
+program =
+  Program.new()
+  |> Program.add_relation("parent", [:atom, :atom])
+  |> Program.add_fact("parent", [:alice, :bob])
+
+query =
+  Query.new(
+    params: [{"who", :atom}],
+    find: ["Y"],
+    body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+  )
+
+ExDatalog.query(program, query, %{"who" => :alice})
+#=> {:ok, MapSet.new([{:bob}])}
+```
+
+### Fail-closed evaluation
+
+A timeout or iteration limit returns `{:error, error}` unless `on_incomplete: :partial` is set. A callback that raises is an error unless `callback_error: :filter` is set:
+
+```elixir
+ExDatalog.materialize(program, max_iterations: 1)
+# incomplete evaluation => {:error, %ExDatalog.EvaluationError{}}
+
+ExDatalog.materialize(program, callback_error: :filter)
+# v0.6-style callback filtering; unsafe for negative authorization rules
 ```
 
 ### Magic sets (experimental)
@@ -540,7 +592,7 @@ The following references are highly recommended for understanding both the theor
 | v0.4.1 | DSL review fixes: correct uppercase-variable docs, clean aggregate error, query/find validation, unified `DSL.CompileError`, 792 tests |
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
 | v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
-| v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, P&L Livebook; 1,103 tests |
+| v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, P&L Livebook; 1,306 tests |
 | v1.0.0 | Stable public API, hardened production semantics |
 
 ## License

@@ -12,18 +12,19 @@ defmodule ExDatalog.SchemaDocsTest do
     end
   end
 
+  @tag :schema_docs
   @tag timeout: 180_000
   test "a downstream schema builds ExDoc without hidden query metadata" do
     fixture = Path.expand("../../fixtures/schema_docs", __DIR__)
 
-    {deps_out, deps_status} =
-      System.cmd("mix", ["deps.get"],
+    {compile_out, compile_status} =
+      System.cmd("mix", ["compile", "--force", "--warnings-as-errors"],
         cd: fixture,
         stderr_to_stdout: true,
         env: [{"MIX_ENV", "dev"}]
       )
 
-    assert deps_status == 0, deps_out
+    assert compile_status == 0, compile_out
 
     {output, status} =
       System.cmd("mix", ["docs", "--warnings-as-errors"],

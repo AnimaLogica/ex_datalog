@@ -54,6 +54,7 @@ defmodule ExDatalog.MagicSetsPropertyTest do
       actual = Knowledge.match(magic, "path", [source, :_])
 
       assert actual == expected
+      assert magic.stats.strategy_effective == :magic_sets
     end
   end
 end

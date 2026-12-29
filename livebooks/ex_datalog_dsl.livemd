@@ -2,23 +2,22 @@
 
 ```elixir
 Mix.install([
-    {:ex_datalog, path: Path.expand("..", __DIR__), env: :prod},
+  {:ex_datalog, "~> 0.7.0"}
 ])
+
+# Local checkout alternative:
+# Mix.install([{:ex_datalog, path: Path.expand("..", __DIR__), env: :prod}])
 ```
 
 ## Section
 
-Welcome to the ExDatalog DSL tutorial! This livebook walks through the `use ExDatalog.Schema` DSL (v0.4.0) for declaring Datalog programs in Elixir.
-
-`
-Mix.install([{:ex_datalog, "~> 0.7.0"}])
-`
+Welcome to the ExDatalog DSL tutorial. This Livebook walks through the `use ExDatalog.Schema` DSL for declaring Datalog programs in Elixir.
 
 ## 1. Relations — Declaring Typed Schemas
 
 Relations are the core data declarations in a Datalog program. Each relation defines a named schema with typed fields, similar to database tables.
 
-Supported field types: `:atom`, `:integer`, `:string`, `:any`.
+Supported field types: `:atom`, `:integer`, `:string`, `:decimal`, `:any`.
 
 ```elixir
 defmodule Family do
@@ -494,7 +493,7 @@ IO.puts("Different: #{inspect(MapSet.to_list(ExDatalog.Knowledge.get(knowledge, 
 | String     | `starts_with`, `contains`             |
 | Membership | `member`                              |
 
-## 8. Aggregate Syntax Preview — Parsed but Not Executable
+## 8. Aggregates
 
 Aggregates appear in the rule body. The result variable must also appear in the head:
 
@@ -509,7 +508,7 @@ defmodule AggPreview do
 
   relation :employee_count do
     field :dept, :atom
-    field :total, :any
+    field :total, :integer
   end
 
   facts :employee do
@@ -525,9 +524,134 @@ defmodule AggPreview do
 end
 ```
 
-Aggregates appear in the rule body. The result variable must also appear in the head:
-
 ```elixir
 {:ok, knowledge} = AggPreview.materialize()
 ExDatalog.Knowledge.get(knowledge, "employee_count")
+```
+
+`avg`, `count_distinct`, and `group_by` use the same body syntax:
+
+```elixir
+defmodule AggMore do
+  use ExDatalog.Schema
+
+  relation :sale do
+    field :dept, :atom
+    field :amount, :integer
+  end
+
+  relation :dept_avg do
+    field :dept, :atom
+    field :mean, :decimal
+  end
+
+  relation :dept_kinds do
+    field :dept, :atom
+    field :n, :integer
+  end
+
+  fact sale(:eng, 10)
+  fact sale(:eng, 20)
+  fact sale(:sales, 5)
+
+  rule dept_avg(D, M) do
+    sale(D, A)
+    avg(A, M)
+    group_by(D)
+  end
+
+  rule dept_kinds(D, N) do
+    sale(D, A)
+    count_distinct(A, N)
+    group_by(D)
+  end
+end
+
+{:ok, knowledge} = AggMore.materialize()
+ExDatalog.Knowledge.get(knowledge, "dept_avg")
+```
+
+## 9. Decimal values
+
+Decimal columns keep exact identity. `10.00` and `10.0` are the same fact.
+
+```elixir
+defmodule Prices do
+  use ExDatalog.Schema
+
+  relation :price do
+    field :instrument, :atom
+    field :amount, :decimal
+  end
+
+  fact price(:xyz, decimal("10.00"))
+  fact price(:xyz, decimal("10.0"))
+end
+
+{:ok, knowledge} = Prices.materialize()
+ExDatalog.Knowledge.get(knowledge, "price")
+```
+
+## 10. Parameterized queries
+
+```elixir
+defmodule Holdings do
+  use ExDatalog.Schema
+
+  relation :position do
+    field :book, :atom
+    field :instrument, :atom
+    field :qty, :decimal
+  end
+
+  fact position(:alpha, :xyz, decimal("30"))
+  fact position(:beta, :xyz, decimal("5"))
+
+  query :for_book, book: :atom do
+    find(Inst, Qty)
+
+    where do
+      position(Book, Inst, Qty)
+      eq(Book, param(:book))
+    end
+  end
+end
+
+{:ok, knowledge} = Holdings.materialize()
+Holdings.query(:for_book, knowledge, %{book: :alpha})
+```
+
+## 11. Fail-closed evaluation
+
+A timeout or iteration limit returns an error unless `on_incomplete: :partial` is set.
+
+```elixir
+defmodule Cycle do
+  use ExDatalog.Schema
+
+  relation :edge do
+    field :from, :atom
+    field :to, :atom
+  end
+
+  relation :path do
+    field :from, :atom
+    field :to, :atom
+  end
+
+  fact edge(:a, :b)
+  fact edge(:b, :a)
+
+  rule path(X, Y) do
+    edge(X, Y)
+  end
+
+  rule path(X, Z) do
+    edge(X, Y)
+    path(Y, Z)
+  end
+end
+
+{:error, error} = Cycle.materialize(max_iterations: 1)
+error.reason
 ```

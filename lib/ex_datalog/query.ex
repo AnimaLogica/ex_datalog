@@ -20,8 +20,18 @@ defmodule ExDatalog.Query do
   @enforce_keys [:find, :body]
   defstruct [:name, :find, :body, params: [], constraints: []]
 
+  @typedoc "A declared parameter name and its value type."
   @type param :: {String.t(), ExDatalog.Value.type_name()}
 
+  @typedoc """
+  A query value.
+
+  - `name` — optional query name, for example `:descendants`
+  - `params` — declared parameters, for example `[{"who", :atom}]`
+  - `find` — projected variable names, for example `["Y"]`
+  - `body` — positive, negative, and callback literals
+  - `constraints` — comparison and arithmetic constraints
+  """
   @type t :: %__MODULE__{
           name: atom() | nil,
           params: [param()],
@@ -32,9 +42,32 @@ defmodule ExDatalog.Query do
 
   @synthetic "__query"
 
+  @doc """
+  Returns the synthetic relation used to evaluate a query.
+
+  ## Examples
+
+      iex> ExDatalog.Query.synthetic_relation()
+      "__query"
+  """
   @spec synthetic_relation() :: String.t()
   def synthetic_relation, do: @synthetic
 
+  @doc """
+  Builds a query from `params`, `find`, `body`, and optional `constraints`.
+
+  ## Examples
+
+      iex> alias ExDatalog.{Atom, Query, Term}
+      iex> query =
+      ...>   Query.new(
+      ...>     params: [{"who", :atom}],
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+      ...>   )
+      iex> query.find
+      ["Y"]
+  """
   @spec new(keyword()) :: t()
   def new(opts) do
     query = %__MODULE__{
@@ -48,9 +81,24 @@ defmodule ExDatalog.Query do
     query
   end
 
+  @doc """
+  Checks query shape, parameter declarations, and projection safety.
+
+  ## Examples
+
+      iex> alias ExDatalog.{Atom, Query, Term}
+      iex> query =
+      ...>   Query.new(
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [Term.var("X"), Term.var("Y")])}]
+      ...>   )
+      iex> Query.validate(query)
+      :ok
+  """
   @spec validate(t()) :: :ok | {:error, ExDatalog.EvaluationError.t()}
   def validate(%__MODULE__{} = query) do
     names = Enum.map(query.params, &elem(&1, 0))
+    unknown_types = unknown_parameter_types(query)
 
     cond do
       query.find == [] ->
@@ -58,6 +106,9 @@ defmodule ExDatalog.Query do
 
       names != Enum.uniq(names) ->
         {:error, error(:duplicate_parameter)}
+
+      unknown_types != [] ->
+        {:error, error({:unknown_parameter_type, unknown_types})}
 
       Enum.any?(query.constraints, &Constraint.aggregate_op?(&1.op)) ->
         {:error, error(:aggregate_in_query)}
@@ -76,6 +127,22 @@ defmodule ExDatalog.Query do
     end
   end
 
+  @doc """
+  Binds a parameter map and returns the synthetic rule and projection.
+
+  ## Examples
+
+      iex> alias ExDatalog.{Atom, Query, Term}
+      iex> query =
+      ...>   Query.new(
+      ...>     params: [{"who", :atom}],
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+      ...>   )
+      iex> {:ok, _rule, find} = Query.bind(query, %{"who" => :alice})
+      iex> find
+      ["Y"]
+  """
   @spec bind(t(), map()) ::
           {:ok, Rule.t(), [String.t()]} | {:error, ExDatalog.EvaluationError.t()}
   def bind(%__MODULE__{} = query, params) when is_map(params) do
@@ -111,10 +178,10 @@ defmodule ExDatalog.Query do
 
       cond do
         is_nil(name) ->
-          {:halt, {:error, error(:invalid_parameter_key)}}
+          {:halt, {:error, error(:invalid_parameter_key, :invalid_parameters)}}
 
         Map.has_key?(acc, name) ->
-          {:halt, {:error, error({:duplicate_parameter, name})}}
+          {:halt, {:error, error({:duplicate_parameter, name}, :invalid_parameters)}}
 
         true ->
           {:cont, {:ok, Map.put(acc, name, value)}}
@@ -129,7 +196,11 @@ defmodule ExDatalog.Query do
     if expected == given do
       :ok
     else
-      {:error, error({:parameter_mismatch, MapSet.to_list(expected), MapSet.to_list(given)})}
+      {:error,
+       error(
+         {:parameter_mismatch, MapSet.to_list(expected), MapSet.to_list(given)},
+         :invalid_parameters
+       )}
     end
   end
 
@@ -140,7 +211,7 @@ defmodule ExDatalog.Query do
       if ExDatalog.Value.matches_type?(value, type) do
         {:cont, :ok}
       else
-        {:halt, {:error, error({:parameter_type, name, type})}}
+        {:halt, {:error, error({:parameter_type, name, type}, :invalid_parameters)}}
       end
     end)
   end
@@ -230,7 +301,13 @@ defmodule ExDatalog.Query do
     end)
   end
 
-  defp error(detail) do
-    %ExDatalog.EvaluationError{reason: :invalid_option, detail: detail}
+  defp unknown_parameter_types(query) do
+    query.params
+    |> Enum.reject(fn {_name, type} -> ExDatalog.Value.valid_type?(type) end)
+    |> Enum.map(fn {name, type} -> {name, type} end)
+  end
+
+  defp error(detail, reason \\ :invalid_query) do
+    %ExDatalog.EvaluationError{reason: reason, detail: detail}
   end
 end

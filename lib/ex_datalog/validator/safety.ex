@@ -279,7 +279,7 @@ defmodule ExDatalog.Validator.Safety do
   end
 
   defp check_aggregate_outputs(errors, aggregates, %Rule{} = rule, rule_index) do
-    body_vars = positive_body_variables(rule)
+    body_vars = positive_body_variables(rule) ++ callback_result_variables(rule)
     result_vars = Enum.map(aggregates, &Constraint.result_variable/1)
 
     errors =
@@ -319,28 +319,98 @@ defmodule ExDatalog.Validator.Safety do
   defp check_aggregate_dependencies(errors, aggregates, %Rule{} = rule, rule_index) do
     result_vars = MapSet.new(Enum.map(aggregates, &Constraint.result_variable/1))
 
-    Enum.reduce(Rule.non_aggregate_constraints(rule), errors, fn constraint, acc ->
-      used =
-        [constraint.left, constraint.right, constraint.result]
-        |> Enum.flat_map(fn
-          {:var, name} -> [name]
-          _ -> []
-        end)
+    errors =
+      Enum.reduce(Rule.non_aggregate_constraints(rule), errors, fn constraint, acc ->
+        used =
+          [constraint.left, constraint.right, constraint.result]
+          |> Enum.flat_map(fn
+            {:var, name} -> [name]
+            _ -> []
+          end)
 
-      if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
-        [
-          Error.new(
-            :aggregate_dependency,
-            %{rule_index: rule_index, op: constraint.op},
-            "rule #{rule_index}: constraint #{constraint.op} uses an aggregate output; " <>
-              "filter or compute in a second rule"
-          )
-          | acc
-        ]
-      else
-        acc
-      end
+        if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
+          [
+            Error.new(
+              :aggregate_dependency,
+              %{rule_index: rule_index, op: constraint.op},
+              "rule #{rule_index}: constraint #{constraint.op} uses an aggregate output; " <>
+                "filter or compute in a second rule"
+            )
+            | acc
+          ]
+        else
+          acc
+        end
+      end)
+
+    errors =
+      Enum.reduce(rule.body, errors, fn
+        {:negative, %ExDatalog.Atom{terms: terms}}, acc ->
+          used = term_vars(terms)
+
+          if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
+            [
+              Error.new(
+                :aggregate_dependency,
+                %{rule_index: rule_index, polarity: :negative},
+                "rule #{rule_index}: negation uses an aggregate output; " <>
+                  "apply that filter in a second rule"
+              )
+              | acc
+            ]
+          else
+            acc
+          end
+
+        {:callback, callback}, acc ->
+          used =
+            ExDatalog.Callback.input_variables(callback) ++
+              List.wrap(ExDatalog.Callback.result_variable(callback))
+
+          if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
+            [
+              Error.new(
+                :aggregate_dependency,
+                %{rule_index: rule_index, callback: {callback.module, callback.function}},
+                "rule #{rule_index}: callback uses an aggregate output; " <>
+                  "apply that filter in a second rule"
+              )
+              | acc
+            ]
+          else
+            acc
+          end
+
+        _, acc ->
+          acc
+      end)
+
+    errors
+  end
+
+  defp callback_result_variables(%Rule{body: body}) do
+    Enum.flat_map(body, fn
+      {:callback, callback} -> List.wrap(ExDatalog.Callback.result_variable(callback))
+      _ -> []
     end)
+  end
+
+  defp term_vars(terms) do
+    Enum.flat_map(terms, fn
+      {:var, name} -> [name]
+      _ -> []
+    end)
+  end
+
+  defp check_group_by(errors, [], %Rule{group_by: vars}, rule_index) when is_list(vars) do
+    [
+      Error.new(
+        :invalid_group_by,
+        %{rule_index: rule_index, group_by: vars},
+        "rule #{rule_index}: group_by requires an aggregate"
+      )
+      | errors
+    ]
   end
 
   defp check_group_by(errors, [], _rule, _rule_index), do: errors

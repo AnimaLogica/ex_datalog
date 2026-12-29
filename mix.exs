@@ -84,6 +84,7 @@ defmodule ExDatalog.MixProject do
         "deps.unlock --check-unused",
         "format"
       ],
+      verify: &verify/1,
       "test.ci": &verify/1
     ]
   end
@@ -192,11 +193,9 @@ defmodule ExDatalog.MixProject do
 
   defp verify(_) do
     steps = [
-      # ["precommit", :dev],
       {"compile --warnings-as-errors", :dev},
       {"format --check-formatted", :dev},
       {"credo --strict", :dev},
-      # {"sobelow --config", :dev},
       {"dialyzer", :dev},
       {"test --cover", :test},
       {"docs --warnings-as-errors", :dev}

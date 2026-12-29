@@ -295,7 +295,7 @@ defmodule PositionsPnL do
       sum(InstTotal, Total)
     end
 
-    query :positions_above, [book: :atom, threshold: :decimal] do
+    query :positions_above, book: :atom, threshold: :decimal do
       find(Inst, Qty, Total)
 
       where do
@@ -317,29 +317,49 @@ defmodule PositionsPnL do
   @golden_marks [{:xyz, "14.00"}, {:abc, "18.00"}]
   @golden_allocations [{:t3, :t1, "100"}, {:t3, :t2, "20"}]
 
+  @doc "Golden trade facts for the Livebook snapshot."
   def golden_trades, do: Enum.map(@golden_trades, &trade_tuple/1)
+
+  @doc "Golden mark facts for the Livebook snapshot."
   def golden_marks, do: Enum.map(@golden_marks, fn {i, p} -> {i, Decimal.new(p)} end)
 
+  @doc "Golden FIFO allocations: T3 takes 100 from T1 and 20 from T2."
   def golden_allocations do
     Enum.map(@golden_allocations, fn {s, b, q} -> {s, b, Decimal.new(q)} end)
   end
 
+  @doc "Converts a trade tuple with string quantities into Decimal values."
   def trade_tuple({id, book, inst, side, qty, price, seq}) do
     {id, book, inst, side, Decimal.new(qty), Decimal.new(price), seq}
   end
 
+  @doc "Canonical Decimal used in explanation lookups."
   def d(value), do: ExDatalog.Value.canonical(Decimal.new(value))
 
+  @doc """
+  Validates trades, marks, and allocations.
+
+  Returns `{:ok, trades}` or `{:error, reason}`. Never raises.
+  """
   def validate(trades, marks, allocations) do
-    with {:ok, trades} <- unique_trades(trades),
-         :ok <- unique_marks(marks),
-         :ok <- positive_quantities(trades),
-         :ok <- allocation_keys(trades, allocations),
-         :ok <- allocation_quantities(trades, allocations) do
-      {:ok, trades}
+    try do
+      with {:ok, trades} <- unique_trades(trades),
+           :ok <- unique_marks(marks),
+           :ok <- valid_sides(trades),
+           :ok <- positive_quantities(trades),
+           :ok <- allocation_keys(trades, allocations),
+           :ok <- allocation_order(trades, allocations),
+           :ok <- allocation_quantities(trades, allocations),
+           :ok <- unique_allocations(allocations),
+           :ok <- fifo_match(trades, allocations) do
+        {:ok, trades}
+      end
+    rescue
+      _ -> {:error, :invalid_input}
     end
   end
 
+  @doc "Builds the P&L program from validated inputs."
   def program(trades, marks, allocations) do
     {:ok, trades} = validate(trades, marks, allocations)
 
@@ -349,28 +369,40 @@ defmodule PositionsPnL do
     |> add_all("lot_allocation", allocations)
   end
 
+  @doc "Materializes the P&L program. `opts` are passed to `ExDatalog.materialize/2`."
   def materialize(trades, marks, allocations, opts \\ []) do
     trades
     |> program(marks, allocations)
     |> ExDatalog.materialize(opts)
   end
 
+  @doc "Returns the `instrument_pnl` relation as a MapSet."
   def instrument_table(knowledge) do
     knowledge
     |> Knowledge.get("instrument_pnl")
     |> MapSet.new()
   end
 
+  @doc "Returns book totals. An unpriced book is omitted from `book_pnl`."
   def book_totals(knowledge) do
     knowledge
     |> Knowledge.get("book_pnl")
     |> Map.new(fn {book, total} -> {book, total} end)
   end
 
+  @doc "Independent reducer used to check the Datalog result."
   def reference(trades, marks, allocations) do
     {:ok, trades} = validate(trades, marks, allocations)
-    buys = for {id, book, inst, :buy, qty, price, seq} <- trades, do: {id, book, inst, qty, price, seq}
-    sells = Map.new(for {id, book, inst, :sell, qty, price, _seq} <- trades, do: {id, {book, inst, qty, price}})
+
+    buys =
+      for {id, book, inst, :buy, qty, price, seq} <- trades, do: {id, book, inst, qty, price, seq}
+
+    sells =
+      Map.new(
+        for {id, book, inst, :sell, qty, price, _seq} <- trades,
+            do: {id, {book, inst, qty, price}}
+      )
+
     marks_map = Map.new(marks)
     allocated_by_buy = sum_alloc_by_buy(allocations)
 
@@ -393,7 +425,10 @@ defmodule PositionsPnL do
     realized =
       Enum.reduce(allocations, %{}, fn {sell_id, buy_id, qty}, acc ->
         {book, inst, _sell_qty, sell_price} = Map.fetch!(sells, sell_id)
-        {_id, ^book, ^inst, _buy_qty, buy_price, _seq} = Enum.find(buys, fn {id, _, _, _, _, _} -> id == buy_id end)
+
+        {_id, ^book, ^inst, _buy_qty, buy_price, _seq} =
+          Enum.find(buys, fn {id, _, _, _, _, _} -> id == buy_id end)
+
         pnl = Decimal.mult(qty, Decimal.sub(sell_price, buy_price))
         Map.update(acc, {book, inst}, pnl, &Decimal.add(&1, pnl))
       end)
@@ -461,7 +496,10 @@ defmodule PositionsPnL do
     %{instruments: instruments, books: books}
   end
 
+  @doc "Builds FIFO allocations from trades. Exact duplicate trades are removed first."
   def allocate_fifo(trades) do
+    trades = Enum.uniq(trades)
+
     buys =
       trades
       |> Enum.filter(fn {_id, _b, _i, side, _q, _p, _s} -> side == :buy end)
@@ -474,9 +512,9 @@ defmodule PositionsPnL do
 
     {allocations, _lots} =
       Enum.reduce(sells, {[], remaining_buys(buys)}, fn {sell_id, book, inst, _side, qty, _price,
-                                                         _seq},
-                                                       {acc, lots} ->
-        {taken, lots} = take_fifo(lots, book, inst, qty, sell_id, [])
+                                                         seq},
+                                                        {acc, lots} ->
+        {taken, lots} = take_fifo(lots, book, inst, qty, sell_id, seq, [])
         {acc ++ taken, lots}
       end)
 
@@ -484,21 +522,26 @@ defmodule PositionsPnL do
   end
 
   defp remaining_buys(buys) do
-    Enum.map(buys, fn {id, book, inst, _side, qty, _price, _seq} -> {id, book, inst, qty} end)
+    Enum.map(buys, fn {id, book, inst, _side, qty, _price, seq} -> {id, book, inst, qty, seq} end)
   end
 
-  defp take_fifo(lots, book, inst, qty, sell_id, taken) do
+  defp take_fifo(lots, book, inst, qty, sell_id, sell_seq, taken) do
     if Decimal.compare(qty, 0) != :gt do
       {Enum.reverse(taken), lots}
     else
-      case Enum.split_while(lots, fn {_id, b, i, rem} -> {b, i} != {book, inst} or Decimal.compare(rem, 0) != :gt end) do
+      case Enum.split_while(lots, fn {_id, b, i, rem, buy_seq} ->
+             {b, i} != {book, inst} or Decimal.compare(rem, 0) != :gt or buy_seq >= sell_seq
+           end) do
         {_skip, []} ->
           raise ArgumentError, "oversell"
 
-        {skip, [{buy_id, ^book, ^inst, rem} | rest]} ->
+        {skip, [{buy_id, ^book, ^inst, rem, buy_seq} | rest]} ->
           use_qty = if Decimal.compare(rem, qty) == :lt, do: rem, else: qty
-          lots = skip ++ [{buy_id, book, inst, Decimal.sub(rem, use_qty)} | rest]
-          take_fifo(lots, book, inst, Decimal.sub(qty, use_qty), sell_id, [{sell_id, buy_id, use_qty} | taken])
+          lots = skip ++ [{buy_id, book, inst, Decimal.sub(rem, use_qty), buy_seq} | rest]
+
+          take_fifo(lots, book, inst, Decimal.sub(qty, use_qty), sell_id, sell_seq, [
+            {sell_id, buy_id, use_qty} | taken
+          ])
       end
     end
   end
@@ -517,6 +560,57 @@ defmodule PositionsPnL do
     else
       {:ok, Enum.uniq(trades)}
     end
+  end
+
+  defp valid_sides(trades) do
+    if Enum.all?(trades, fn {_id, _b, _i, side, _q, _p, _s} -> side in [:buy, :sell] end) do
+      :ok
+    else
+      {:error, :invalid_side}
+    end
+  end
+
+  defp unique_allocations(allocations) do
+    keys = Enum.map(allocations, fn {sell_id, buy_id, _qty} -> {sell_id, buy_id} end)
+
+    if keys == Enum.uniq(keys) do
+      :ok
+    else
+      {:error, :duplicate_allocation}
+    end
+  end
+
+  defp allocation_order(trades, allocations) do
+    trade_map = Map.new(trades, fn trade -> {elem(trade, 0), trade} end)
+
+    Enum.reduce_while(allocations, :ok, fn {sell_id, buy_id, _qty}, :ok ->
+      {_sid, _sb, _si, :sell, _sq, _sp, sell_seq} = Map.fetch!(trade_map, sell_id)
+      {_bid, _bb, _bi, :buy, _bq, _bp, buy_seq} = Map.fetch!(trade_map, buy_id)
+
+      if buy_seq < sell_seq do
+        {:cont, :ok}
+      else
+        {:halt, {:error, :allocation_order}}
+      end
+    end)
+  end
+
+  defp fifo_match(trades, allocations) do
+    expected = allocate_fifo(trades)
+
+    if canonical_allocations(allocations) == canonical_allocations(expected) do
+      :ok
+    else
+      {:error, :allocation_mismatch}
+    end
+  end
+
+  defp canonical_allocations(allocations) do
+    allocations
+    |> Enum.map(fn {sell_id, buy_id, qty} ->
+      {sell_id, buy_id, ExDatalog.Value.canonical(qty)}
+    end)
+    |> Enum.sort()
   end
 
   defp unique_marks(marks) do

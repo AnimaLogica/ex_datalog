@@ -161,18 +161,25 @@ defmodule ExDatalog.IR do
     """
 
     @enforce_keys [:module, :function, :args]
-    defstruct [:module, :function, :args, :result]
+    defstruct [:module, :function, :args, :result, arg_types: nil]
 
     @type t :: %__MODULE__{
             module: module(),
             function: atom(),
             args: [ExDatalog.IR.ir_term()],
-            result: ExDatalog.IR.ir_term() | nil
+            result: ExDatalog.IR.ir_term() | nil,
+            arg_types: [ExDatalog.Value.type_name()] | nil
           }
 
     @spec serialize(t()) :: map()
-    def serialize(%__MODULE__{module: m, function: f, args: args, result: result}) do
-      %{module: m, function: f, args: args, result: result}
+    def serialize(%__MODULE__{
+          module: m,
+          function: f,
+          args: args,
+          result: result,
+          arg_types: types
+        }) do
+      %{module: m, function: f, args: args, result: result, arg_types: types}
     end
   end
 
@@ -308,6 +315,10 @@ defmodule ExDatalog.IR do
   def from_term({:const, value}), do: {:const, ExDatalog.Value.to_ir(value)}
   def from_term(:wildcard), do: :wildcard
 
+  def from_term({:param, name}) do
+    raise ArgumentError, "query parameter #{inspect(name)} is not valid in a builder rule"
+  end
+
   @doc """
   Converts an AST constraint to an IR constraint.
   """
@@ -336,12 +347,19 @@ defmodule ExDatalog.IR do
   Converts an AST callback to an IR callback.
   """
   @spec from_callback(ExDatalog.Callback.t()) :: Callback.t()
-  def from_callback(%ExDatalog.Callback{module: m, function: f, args: args, result: result}) do
+  def from_callback(%ExDatalog.Callback{
+        module: m,
+        function: f,
+        args: args,
+        result: result,
+        arg_types: arg_types
+      }) do
     %Callback{
       module: m,
       function: f,
       args: Enum.map(args, &from_term/1),
-      result: maybe_from_term(result)
+      result: maybe_from_term(result),
+      arg_types: arg_types
     }
   end
 

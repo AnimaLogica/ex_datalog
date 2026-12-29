@@ -60,12 +60,18 @@ defmodule ExDatalog do
    - `engine` — backend module (default: `ExDatalog.Engine.Naive`)
    - `storage` — storage module (default: `ExDatalog.Storage.Map`)
    - `max_iterations` — fixpoint iteration limit (default: 10_000)
-   - `timeout_ms` — wall-clock timeout in milliseconds (default: 30_000)
+   - `timeout_ms` — cooperative wall-clock timeout in milliseconds for the
+     whole materialization (default: 30_000)
    - `strategy` — `:semi_naive` (default) or `:magic_sets`
    - `goal` — `{relation_name, pattern}` used as the magic-sets goal
      (when `strategy: :magic_sets`) and as a post-materialization filter
      (default: `nil`). See `materialize/2` for details.
    - `explain` — enable provenance tracking (default: `false`)
+   - `on_incomplete` — `:error` (default) or `:partial`
+   - `callback_error` — `:error` (default) or `:filter`
+   - `callback_timeout_ms` — per-callback wait (default: 100)
+   - `decimal_precision` — evaluation Decimal precision (default: 28)
+   - `decimal_rounding` — evaluation Decimal rounding (default: `:half_even`)
 
   If `max_iterations` or `timeout_ms` is hit, materialization fails closed
   and returns `{:error, error}`. Pass `on_incomplete: :partial` to receive
@@ -168,13 +174,26 @@ defmodule ExDatalog do
   fixpoint, `{:partial, knowledge, error}` when `on_incomplete: :partial`
   is set and evaluation stops early, or `{:error, reason}` otherwise.
 
+  ## Examples
+
+      iex> alias ExDatalog.Program
+      iex> program =
+      ...>   Program.new()
+      ...>   |> Program.add_relation("p", [:atom])
+      ...>   |> Program.add_fact("p", [:a])
+      iex> {:ok, ir} = ExDatalog.compile(program)
+      iex> {:ok, knowledge} = ExDatalog.evaluate(ir)
+      iex> ExDatalog.Knowledge.get(knowledge, "p")
+      MapSet.new([{:a}])
+
   ## Options
 
   - `:engine` — backend module (default: `ExDatalog.Engine.Naive`)
   - `:storage` — storage module (default: `ExDatalog.Storage.Map`)
   - `:max_iterations` — fixpoint iteration limit (default: 10_000)
-  - `:timeout_ms` — wall-clock timeout in ms for the whole evaluation
-    (default: 30_000)
+  - `:timeout_ms` — cooperative wall-clock timeout in ms for the whole
+    evaluation (default: 30_000). The engine checks the deadline between
+    joins, negation bindings, aggregate groups, and callbacks.
   - `:on_incomplete` — `:error` (default) or `:partial`
   - `:callback_error` — `:error` (default) or `:filter`
   """
@@ -248,12 +267,114 @@ defmodule ExDatalog do
   @doc """
   Runs a parameterized conjunctive query.
 
-  `source` is a `Program` or a complete `Knowledge` snapshot. Returns
-  `{:ok, MapSet.t()}` or `{:error, error}`. Results are an unordered set.
+  `source` is a `Program` or a complete `Knowledge` snapshot. `params` is a
+  map of declared parameter names to values. `opts` accepts the same
+  evaluation options as `materialize/2`, except `on_incomplete: :partial`,
+  `strategy: :magic_sets`, and a non-nil `:goal`, which are rejected.
+
+  Returns `{:ok, MapSet.t()}` or `{:error, error}`. Results are an unordered
+  set of tuples in projection order.
+
+  ## Examples
+
+      iex> alias ExDatalog.{Program, Query, Atom, Term}
+      iex> program =
+      ...>   Program.new()
+      ...>   |> Program.add_relation("parent", [:atom, :atom])
+      ...>   |> Program.add_fact("parent", [:alice, :bob])
+      iex> query =
+      ...>   Query.new(
+      ...>     params: [{"who", :atom}],
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+      ...>   )
+      iex> ExDatalog.query(program, query, %{"who" => :alice})
+      {:ok, MapSet.new([{:bob}])}
+
+      iex> alias ExDatalog.{Program, Query, Atom, Term}
+      iex> program =
+      ...>   Program.new()
+      ...>   |> Program.add_relation("parent", [:atom, :atom])
+      ...>   |> Program.add_fact("parent", [:alice, :bob])
+      iex> query =
+      ...>   Query.new(
+      ...>     params: [{"who", :atom}],
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+      ...>   )
+      iex> ExDatalog.query(program, query, %{"who" => :carol})
+      {:ok, MapSet.new()}
+
+      iex> alias ExDatalog.{Program, Query, Atom, Term}
+      iex> program = Program.new() |> Program.add_relation("parent", [:atom, :atom])
+      iex> query =
+      ...>   Query.new(
+      ...>     params: [{"who", :atom}],
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+      ...>   )
+      iex> {:error, error} = ExDatalog.query(program, query, %{})
+      iex> error.reason
+      :invalid_parameters
+
+      iex> alias ExDatalog.{Program, Query, Atom, Term}
+      iex> program = Program.new() |> Program.add_relation("parent", [:atom, :atom])
+      iex> query =
+      ...>   Query.new(
+      ...>     params: [{"who", :atom}],
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("parent", [{:param, "who"}, Term.var("Y")])}]
+      ...>   )
+      iex> {:error, error} = ExDatalog.query(program, query, %{"who" => "alice"})
+      iex> error.reason
+      :invalid_parameters
+
+      iex> alias ExDatalog.{Program, Query, Atom, Rule, Term}
+      iex> program =
+      ...>   Program.new()
+      ...>   |> Program.add_relation("edge", [:atom, :atom])
+      ...>   |> Program.add_relation("path", [:atom, :atom])
+      ...>   |> Program.add_fact("edge", [:a, :b])
+      ...>   |> Program.add_fact("edge", [:b, :c])
+      ...>   |> Program.add_rule(
+      ...>     Rule.new(
+      ...>       Atom.new("path", [Term.var("X"), Term.var("Y")]),
+      ...>       [{:positive, Atom.new("edge", [Term.var("X"), Term.var("Y")])}]
+      ...>     )
+      ...>   )
+      ...>   |> Program.add_rule(
+      ...>     Rule.new(
+      ...>       Atom.new("path", [Term.var("X"), Term.var("Z")]),
+      ...>       [
+      ...>         {:positive, Atom.new("path", [Term.var("X"), Term.var("Y")])},
+      ...>         {:positive, Atom.new("edge", [Term.var("Y"), Term.var("Z")])}
+      ...>       ]
+      ...>     )
+      ...>   )
+      iex> {:partial, snapshot, _} =
+      ...>   ExDatalog.materialize(program, max_iterations: 1, on_incomplete: :partial)
+      iex> query =
+      ...>   Query.new(
+      ...>     find: ["Y"],
+      ...>     body: [{:positive, Atom.new("path", [Term.const(:a), Term.var("Y")])}]
+      ...>   )
+      iex> {:error, error} = ExDatalog.query(snapshot, query, %{})
+      iex> error.reason
+      :incomplete_snapshot
   """
   @spec query(Program.t() | ExDatalog.Knowledge.t(), ExDatalog.Query.t(), map(), keyword()) ::
           {:ok, MapSet.t()} | {:error, term()}
   def query(source, %ExDatalog.Query{} = query, params, opts \\ []) when is_map(params) do
+    case reject_query_options(opts) do
+      {:error, _} = error ->
+        error
+
+      :ok ->
+        run_query(source, query, params, opts)
+    end
+  end
+
+  defp run_query(source, query, params, opts) do
     start = System.monotonic_time()
     :telemetry.execute([:ex_datalog, :query, :start], %{count: 1}, %{arity: length(query.find)})
 
@@ -285,51 +406,95 @@ defmodule ExDatalog do
     result
   end
 
+  defp reject_query_options(opts) do
+    cond do
+      Keyword.get(opts, :on_incomplete, :error) == :partial ->
+        {:error,
+         %ExDatalog.EvaluationError{
+           reason: :invalid_option,
+           detail: {:invalid_option, :on_incomplete, :partial}
+         }}
+
+      Keyword.get(opts, :strategy) == :magic_sets ->
+        {:error,
+         %ExDatalog.EvaluationError{
+           reason: :invalid_option,
+           detail: {:invalid_option, :strategy, :magic_sets}
+         }}
+
+      Keyword.has_key?(opts, :goal) and not is_nil(Keyword.get(opts, :goal)) ->
+        {:error,
+         %ExDatalog.EvaluationError{
+           reason: :invalid_option,
+           detail: {:invalid_option, :goal, Keyword.get(opts, :goal)}
+         }}
+
+      true ->
+        :ok
+    end
+  end
+
   defp error_reason(%ExDatalog.EvaluationError{reason: reason}), do: reason
   defp error_reason(_), do: :error
 
   defp query_program(%Program{} = program, query, rule) do
     needed = query_relations(query)
 
-    if Enum.any?(needed, &String.starts_with?(&1, "__")) do
-      {:error, %ExDatalog.EvaluationError{reason: :invalid_option, detail: :reserved_relation}}
-    else
-      types = List.duplicate(:any, length(query.find))
+    cond do
+      Enum.any?(needed, &String.starts_with?(&1, "__")) ->
+        {:error, %ExDatalog.EvaluationError{reason: :invalid_query, detail: :reserved_relation}}
 
-      program =
-        program
-        |> Program.add_internal_relation(ExDatalog.Query.synthetic_relation(), types)
-        |> Program.add_rule(rule)
+      arity_error = query_arity_error(program, query) ->
+        {:error, arity_error}
 
-      case program do
-        {:error, _} = err -> err
-        prog -> {:ok, prog}
-      end
+      true ->
+        types = List.duplicate(:any, length(query.find))
+
+        program =
+          program
+          |> Program.add_internal_relation(ExDatalog.Query.synthetic_relation(), types)
+          |> Program.add_rule(rule)
+
+        case program do
+          {:error, message} ->
+            {:error, %ExDatalog.EvaluationError{reason: :invalid_query, detail: message}}
+
+          prog ->
+            {:ok, prog}
+        end
     end
   end
 
   defp query_program(%ExDatalog.Knowledge{} = knowledge, query, rule) do
+    relations = query_relations(query)
+
     cond do
       knowledge.stats[:completeness] == :partial or knowledge.stats.termination != :fixpoint ->
         {:error,
-         %ExDatalog.EvaluationError{reason: :invalid_option, detail: :incomplete_snapshot}}
+         %ExDatalog.EvaluationError{reason: :incomplete_snapshot, detail: :incomplete_snapshot}}
 
-      goal_scoped_incomplete?(knowledge, query_relations(query)) ->
+      magic_or_goal_scoped?(knowledge, relations) ->
         {:error,
-         %ExDatalog.EvaluationError{reason: :invalid_option, detail: :goal_scoped_snapshot}}
+         %ExDatalog.EvaluationError{reason: :incomplete_snapshot, detail: :goal_scoped_snapshot}}
+
+      not is_map(knowledge.schemas) ->
+        {:error,
+         %ExDatalog.EvaluationError{
+           reason: :invalid_query,
+           detail: {:unknown_relation, List.first(relations)}
+         }}
+
+      unknown = Enum.find(relations, &(not Map.has_key?(knowledge.schemas, &1))) ->
+        {:error,
+         %ExDatalog.EvaluationError{reason: :invalid_query, detail: {:unknown_relation, unknown}}}
 
       true ->
-        schemas = knowledge.schemas || %{}
-
         program =
-          Enum.reduce(query_relations(query), Program.new(), fn rel, acc ->
-            schema =
-              Map.get(schemas, rel, %{types: List.duplicate(:any, relation_arity(knowledge, rel))})
-
-            Program.add_relation(acc, rel, schema.types)
+          Enum.reduce(relations, Program.new(), fn rel, acc ->
+            Program.add_relation(acc, rel, Map.fetch!(knowledge.schemas, rel).types)
           end)
 
-        program = load_snapshot_facts(program, knowledge, query_relations(query))
+        program = load_snapshot_facts(program, knowledge, relations)
 
         query_program(program, query, rule)
     end
@@ -343,18 +508,34 @@ defmodule ExDatalog do
     end)
   end
 
-  defp goal_scoped_incomplete?(knowledge, relations) do
-    case knowledge.stats[:scope] do
-      {:goal, goal_rel} -> goal_rel in relations
-      _ -> false
-    end
+  defp magic_or_goal_scoped?(knowledge, relations) do
+    knowledge.stats[:strategy_effective] == :magic_sets or
+      case knowledge.stats[:scope] do
+        {:goal, goal_rel} -> goal_rel in relations
+        _ -> false
+      end
   end
 
-  defp relation_arity(knowledge, rel) do
-    case knowledge |> ExDatalog.Knowledge.get(rel) |> MapSet.to_list() do
-      [tuple | _] -> tuple_size(tuple)
-      [] -> 1
-    end
+  defp query_arity_error(%Program{} = program, query) do
+    Enum.find_value(query.body, fn
+      {_polarity, %{relation: rel, terms: terms}} ->
+        case Program.relation(program, rel) do
+          nil ->
+            %ExDatalog.EvaluationError{reason: :invalid_query, detail: {:unknown_relation, rel}}
+
+          %{types: types} when length(types) != length(terms) ->
+            %ExDatalog.EvaluationError{
+              reason: :invalid_query,
+              detail: {:arity_mismatch, rel, length(types), length(terms)}
+            }
+
+          _ ->
+            nil
+        end
+
+      _ ->
+        nil
+    end)
   end
 
   defp query_relations(%ExDatalog.Query{body: body}) do
@@ -374,8 +555,11 @@ defmodule ExDatalog do
   defp apply_goal(knowledge, {relation, pattern}) do
     matched = ExDatalog.Knowledge.match(knowledge, relation, pattern)
 
+    sizes = Map.put(knowledge.stats.relation_sizes, relation, MapSet.size(matched))
+
     knowledge
     |> Map.put(:relations, Map.put(knowledge.relations, relation, matched))
+    |> Map.put(:stats, Map.put(knowledge.stats, :relation_sizes, sizes))
     |> put_scope({:goal, relation}, {relation, pattern})
   end
 

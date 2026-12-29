@@ -61,10 +61,17 @@ defmodule ExDatalog.Rule do
       }
 
   """
-  @spec new(Atom.t(), [literal()], [Constraint.t()]) :: t()
-  def new(%Atom{} = head, body, constraints \\ [])
-      when is_list(body) and is_list(constraints) do
-    %__MODULE__{head: head, body: body, constraints: constraints}
+  @spec new(Atom.t(), [literal()], [Constraint.t()], keyword()) :: t()
+  def new(head, body, constraints \\ [], opts \\ [])
+
+  def new(%Atom{} = head, body, constraints, opts)
+      when is_list(body) and is_list(constraints) and is_list(opts) do
+    %__MODULE__{
+      head: head,
+      body: body,
+      constraints: constraints,
+      group_by: Keyword.get(opts, :group_by)
+    }
   end
 
   @doc """

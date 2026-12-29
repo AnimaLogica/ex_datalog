@@ -26,7 +26,7 @@ defmodule ExDatalog.Schema do
 
   `use ExDatalog.Schema` in a module to declare relations, facts, rules,
   and queries. The module then exposes `program/0`, `new/0`,
-  `materialize/0,1`, and `query/2` functions.
+  `materialize/0,1`, `query/2`, and `query/3`.
 
   ## Example
 
@@ -64,6 +64,36 @@ defmodule ExDatalog.Schema do
       {:ok, knowledge} = FamilyRules.materialize()
       FamilyRules.query(:descendants_of_alice, knowledge)
       #=> [:bob, :carol]
+
+  Parameterized `query/3`:
+
+      iex> defmodule SchemaQuery3Doctest do
+      ...>   use ExDatalog.Schema
+      ...>
+      ...>   relation :parent do
+      ...>     field(:parent, :atom)
+      ...>     field(:child, :atom)
+      ...>   end
+      ...>
+      ...>   fact parent(:alice, :bob)
+      ...>
+      ...>   query :kids, who: :atom do
+      ...>     find(Y)
+      ...>
+      ...>     where do
+      ...>       parent(Who, Y)
+      ...>       eq(Who, param(:who))
+      ...>     end
+      ...>   end
+      ...> end
+      iex> {:ok, knowledge} = SchemaQuery3Doctest.materialize()
+      iex> SchemaQuery3Doctest.query(:kids, knowledge, %{who: :alice})
+      {:ok, MapSet.new([{:bob}])}
+      iex> SchemaQuery3Doctest.query(:kids, knowledge, %{who: :carol})
+      {:ok, MapSet.new()}
+      iex> {:error, error} = SchemaQuery3Doctest.query(:kids, knowledge, %{})
+      iex> error.reason
+      :invalid_parameters
 
   ## Relation DSL
 
@@ -171,7 +201,8 @@ defmodule ExDatalog.Schema do
 
   Callbacks run in isolated, monitored processes with configurable
   timeout (`:callback_timeout_ms`, default 100ms). Timeouts and exceptions
-  filter the binding.
+  return an evaluation error by default. Pass `callback_error: :filter` to
+  drop the binding instead.
 
   ## Backward Compatibility
 
@@ -271,7 +302,10 @@ defmodule ExDatalog.Schema do
       end
     end)
 
-    Enum.each(queries, &validate_query_relations!(&1, relation_names))
+    predicate_names = MapSet.new(predicates, fn pred -> Atom.to_string(pred.name) end)
+    queries = Enum.map(queries, &resolve_query_callbacks(&1, predicates))
+    Enum.each(queries, &validate_query_relations!(&1, relation_names, predicate_names))
+    reject_duplicate_query_names!(queries)
 
     relation_funs =
       Enum.map(relations, fn rel ->
@@ -364,25 +398,111 @@ defmodule ExDatalog.Schema do
 
       Returns a list of results. For single-column `find`, returns a list of
       values. For multi-column `find`, returns a list of tuples.
+
+          AncestorRules.query(:descendants_of_alice, knowledge)
       """
       @spec query(atom(), ExDatalog.Knowledge.t()) :: [term()]
       def query(name, knowledge) do
         ExDatalog.Schema.__execute_query__(name, knowledge, unquote(Macro.escape(queries)))
       end
 
-      @spec query(atom(), ExDatalog.Program.t() | ExDatalog.Knowledge.t(), map()) ::
+      @doc """
+      Executes a parameterized query against a program or a complete snapshot.
+
+      `name` is the query atom declared with `query/3`. `source` is a
+      `Program` or a complete `Knowledge` snapshot. `params` is a map of
+      declared parameter names to values. Atom keys are converted with
+      `Atom.to_string/1`. `opts` accepts the same options as
+      `ExDatalog.query/4`, except `on_incomplete: :partial`,
+      `strategy: :magic_sets`, and a non-nil `:goal`, which are rejected.
+
+      Returns `{:ok, MapSet.t()}` of projected tuples, or `{:error, error}`.
+      Unknown query names raise `ArgumentError`.
+
+          Holdings.query(:for_book, knowledge, %{book: :alpha})
+          #=> {:ok, MapSet.new([{:xyz, Decimal.new("30")}])}
+
+          Holdings.query(:for_book, knowledge, %{})
+          #=> {:error, %ExDatalog.EvaluationError{reason: :invalid_parameters}}
+      """
+      @spec query(atom(), ExDatalog.Program.t() | ExDatalog.Knowledge.t(), map(), keyword()) ::
               {:ok, MapSet.t()} | {:error, term()}
-      def query(name, source, params) do
-        ExDatalog.Schema.__query_params__(Map.fetch!(queries(), name), source, params)
+      def query(name, source, params, opts \\ []) do
+        ExDatalog.Schema.__query_params__(
+          name,
+          source,
+          params,
+          opts,
+          unquote(Macro.escape(Map.new(queries, fn q -> {q.name, q} end)))
+        )
       end
     end
   end
 
-  defp validate_query_relations!(q, relation_names) do
+  defp reject_duplicate_query_names!(queries) do
+    names = Enum.map(queries, & &1.name)
+    duplicates = names -- Enum.uniq(names)
+
+    case duplicates do
+      [name | _] ->
+        raise ExDatalog.DSL.CompileError, message: "duplicate query name #{inspect(name)}"
+
+      [] ->
+        :ok
+    end
+  end
+
+  defp resolve_query_callbacks(%{query: nil} = query, _predicates), do: query
+
+  defp resolve_query_callbacks(%{query: %ExDatalog.Query{} = query} = meta, predicates) do
+    predicate_map = Map.new(predicates, fn pred -> {Atom.to_string(pred.name), pred} end)
+
+    body =
+      Enum.map(query.body, fn
+        {polarity, %ExDatalog.Atom{} = atom} when polarity in [:positive, :negative] ->
+          if polarity == :positive do
+            resolve_query_positive_or_callback(atom, predicate_map)
+          else
+            {polarity, atom}
+          end
+
+        other ->
+          other
+      end)
+
+    %{meta | query: %{query | body: body}}
+  end
+
+  defp resolve_query_positive_or_callback(
+         %ExDatalog.Atom{relation: rel, terms: terms},
+         predicate_map
+       ) do
+    case Map.get(predicate_map, rel) do
+      nil ->
+        {:positive, %ExDatalog.Atom{relation: rel, terms: terms}}
+
+      %ExDatalog.Schema.PredicateMeta{} = pred ->
+        arg_terms = Enum.map(terms, &query_term/1)
+
+        callback =
+          case pred.return_type do
+            :boolean ->
+              ExDatalog.Callback.new(pred.module, pred.function, arg_terms, nil)
+
+            :value ->
+              {args, [result]} = Enum.split(arg_terms, length(arg_terms) - 1)
+              ExDatalog.Callback.new(pred.module, pred.function, args, result)
+          end
+
+        {:callback, %{callback | arg_types: pred.arg_types}}
+    end
+  end
+
+  defp validate_query_relations!(q, relation_names, predicate_names) do
     needed = if q.query, do: query_relations(q.query), else: [q.relation]
 
     Enum.each(needed, fn rel ->
-      unless MapSet.member?(relation_names, rel) do
+      unless MapSet.member?(relation_names, rel) or MapSet.member?(predicate_names, rel) do
         raise ExDatalog.DSL.CompileError,
           message: "query #{q.name}: relation #{inspect(rel)} is not declared"
       end
@@ -519,21 +639,34 @@ defmodule ExDatalog.Schema do
 
     case pred.return_type do
       :boolean ->
-        {:callback, ExDatalog.Callback.new(pred.module, pred.function, arg_terms, nil)}
+        callback = ExDatalog.Callback.new(pred.module, pred.function, arg_terms, nil)
+        {:callback, %{callback | arg_types: pred.arg_types}}
 
       :value ->
         {args, [result]} = Enum.split(arg_terms, length(arg_terms) - 1)
-        {:callback, ExDatalog.Callback.new(pred.module, pred.function, args, result)}
+        callback = ExDatalog.Callback.new(pred.module, pred.function, args, result)
+        {:callback, %{callback | arg_types: pred.arg_types}}
     end
   end
 
   @doc false
-  def __query_params__(%{query: %ExDatalog.Query{} = query}, source, params) do
-    ExDatalog.query(source, query, params)
+  def __query_params__(name, source, params, opts, queries) when is_list(queries) do
+    query_map = Map.new(queries, fn q -> {q.name, q} end)
+    __query_params__(name, source, params, opts, query_map)
   end
 
-  def __query_params__(%{name: name}, _source, _params) do
-    raise ArgumentError, "query #{inspect(name)} is a single-relation lookup; use query/2"
+  def __query_params__(name, source, params, opts, queries) when is_map(queries) do
+    case Map.get(queries, name) do
+      nil ->
+        raise ArgumentError, "unknown query #{inspect(name)}"
+
+      %{query: %ExDatalog.Query{} = query} ->
+        ExDatalog.query(source, query, params, opts)
+
+      %{name: lookup_name} ->
+        raise ArgumentError,
+              "query #{inspect(lookup_name)} is a single-relation lookup; use query/2"
+    end
   end
 
   @doc false
@@ -1018,6 +1151,11 @@ defmodule ExDatalog.Schema do
 
   The `find` clause specifies which variables to extract.
   The `where` clause specifies the relation and pattern to match.
+
+      query :descendants_of_alice do
+        find Y
+        where ancestor(:alice, Y)
+      end
   """
   defmacro query(name, do: block) do
     quote do
@@ -1025,6 +1163,18 @@ defmodule ExDatalog.Schema do
     end
   end
 
+  @doc """
+  Declares a parameterized conjunctive query.
+
+      query :positions_above, book: :atom, threshold: :decimal do
+        find(Inst, Qty, Total)
+        where do
+          instrument_pnl(Book, Inst, Qty, _, _, _, _, Total)
+          eq(Book, param(:book))
+          gt(Total, param(:threshold))
+        end
+      end
+  """
   defmacro query(name, params, do: block) do
     quote do
       ExDatalog.Schema.__register_param_query__(
@@ -1057,7 +1207,12 @@ defmodule ExDatalog.Schema do
   @doc false
   def __register_param_query__(module, name, params, block) do
     {find_vars, body_block} = parse_conjunctive_query_block(name, block)
-    {body_literals, constraints, _group_by} = parse_rule_body(body_block)
+    {body_literals, constraints, group_by} = parse_rule_body(body_block)
+
+    if group_by do
+      raise ExDatalog.DSL.CompileError,
+        message: "query #{name}: group_by is not allowed in a query"
+    end
 
     if Enum.any?(constraints, &ExDatalog.Constraint.aggregate_op?(&1.op)) do
       raise ExDatalog.DSL.CompileError,
@@ -1428,6 +1583,13 @@ defmodule ExDatalog.Schema do
   def __register_predicate__(mod, name, module, function, arg_types, return_type)
       when is_atom(name) and is_atom(module) and is_atom(function) and is_list(arg_types) and
              return_type in [:boolean, :value] do
+    Enum.each(arg_types, fn type ->
+      unless ExDatalog.Value.valid_type?(type) do
+        raise ExDatalog.DSL.CompileError,
+          message: "predicate #{inspect(name)}: unknown argument type #{inspect(type)}"
+      end
+    end)
+
     Module.put_attribute(mod, :ex_datalog_predicates, %ExDatalog.Schema.PredicateMeta{
       name: name,
       module: module,

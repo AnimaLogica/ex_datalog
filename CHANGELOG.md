@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Version bumped from 0.6.0 to 0.7.0.
-- Suite: 1,103 passed (939 tests, 152 doctests, 12 properties).
+- Suite: 1,306 passed (1,098 tests, 193 doctests, 15 properties).
 
 ## [v0.6.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.6.0) (2026-12-08)
 

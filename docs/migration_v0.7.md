@@ -40,9 +40,18 @@ false one.
 
 ## Types
 
-Declared column types are enforced. A relation type `:banana`, or a string
+Declared column types are enforced on facts, constants, derived heads, and
+callback arguments that declare `arg_types`. A derived value of the wrong
+type is `reason: :type_mismatch`. A relation type `:banana`, or a string
 in an `:integer` column, is a validation error. `:any` remains an escape
 hatch over supported ground values.
+
+Decimal overflow is `reason: :arithmetic_limit`. Mixed or non-numeric
+aggregate input on an `:any` column is `reason: :invalid_aggregate_input`.
+A `sum`, `min`, `max`, or `avg` over a declared `:atom` or `:string`
+column is a validation error. List constants that contain unsupported
+values, and `{:param, name}` in an ordinary builder rule, are validation
+errors.
 
 Integer `1`, float `1.0`, and Decimal `1` are different facts. Decimal
 `1.0` and `1.00` are the same fact. Convert explicitly; do not turn a
@@ -108,7 +117,13 @@ end
 
 Results are an unordered set. Querying a snapshot does not rerun base
 rules. An incomplete snapshot, or a goal-scoped snapshot whose needed
-relation was truncated, is rejected.
+relation was truncated, is rejected with `reason: :incomplete_snapshot`.
+A snapshot produced with magic sets is rejected for every query.
+Unknown relations and malformed query definitions use `:invalid_query`.
+Parameter maps that do not match the declared query use
+`:invalid_parameters`. `:invalid_option` is reserved for bad options,
+including `on_incomplete: :partial`, `:goal`, and `strategy: :magic_sets`
+on `query/4`.
 
 ## Goal scope
 

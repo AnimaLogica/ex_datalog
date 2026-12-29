@@ -41,6 +41,8 @@ Search enumerates the power set of the unused candidate universe, so it is
 complete for the declared finite domain when it finishes. `max_candidates`,
 `max_expansions`, and a zero budget can stop the search. An incomplete
 result may contain some hypotheses, but it does not certify impossibility.
+The spike has no overall wall-clock deadline. A long search runs until those
+budgets stop it.
 
 The exhaustive enumerator is also the oracle for these tiny fixtures. Every
 returned set is rechecked by forward materialization and by deleting each

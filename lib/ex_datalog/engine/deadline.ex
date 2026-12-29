@@ -29,4 +29,15 @@ defmodule ExDatalog.Engine.Deadline do
         end
     end
   end
+
+  @spec remaining_ms() :: non_neg_integer() | nil
+  def remaining_ms do
+    case Process.get(@key) do
+      nil ->
+        nil
+
+      deadline_ms ->
+        max(deadline_ms - System.monotonic_time(:millisecond), 0)
+    end
+  end
 end

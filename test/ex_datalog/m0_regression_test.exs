@@ -241,10 +241,11 @@ defmodule ExDatalog.M0RegressionTest do
     check all(
             edges <-
               list_of(tuple({member_of([:a, :b, :c]), member_of([:a, :b, :c])}), max_length: 6),
-            max_runs: 20
+            shape <- member_of([:left, :right, :reordered, :mutual]),
+            max_runs: 40
           ) do
       program =
-        Enum.reduce(edges, left_recursive_path_base(), fn {from, to}, acc ->
+        Enum.reduce(edges, path_program(shape), fn {from, to}, acc ->
           Program.add_fact(acc, "edge", [from, to])
         end)
 
@@ -254,10 +255,19 @@ defmodule ExDatalog.M0RegressionTest do
         ExDatalog.materialize(program, strategy: :magic_sets, goal: {"path", [:a, :_]})
 
       assert Knowledge.match(magic, "path", [:a, :_]) == Knowledge.match(full, "path", [:a, :_])
+
+      if shape in [:right, :reordered] do
+        assert magic.stats.strategy_effective == :magic_sets
+      end
     end
   end
 
-  defp left_recursive_path_base do
+  defp path_program(:left), do: left_recursive_path_base()
+  defp path_program(:right), do: right_recursive_path_base()
+  defp path_program(:reordered), do: reordered_path_base()
+  defp path_program(:mutual), do: mutually_recursive_path_base()
+
+  defp path_base do
     Program.new()
     |> Program.add_relation("edge", [:atom, :atom])
     |> Program.add_relation("path", [:atom, :atom])
@@ -267,12 +277,54 @@ defmodule ExDatalog.M0RegressionTest do
         [{:positive, Atom.new("edge", [Term.var("X"), Term.var("Y")])}]
       )
     )
+  end
+
+  defp left_recursive_path_base do
+    path_base()
     |> Program.add_rule(
       Rule.new(
         Atom.new("path", [Term.var("X"), Term.var("Z")]),
         [
           {:positive, Atom.new("path", [Term.var("Y"), Term.var("Z")])},
           {:positive, Atom.new("edge", [Term.var("X"), Term.var("Y")])}
+        ]
+      )
+    )
+  end
+
+  defp right_recursive_path_base do
+    path_base()
+    |> Program.add_rule(
+      Rule.new(
+        Atom.new("path", [Term.var("X"), Term.var("Z")]),
+        [
+          {:positive, Atom.new("edge", [Term.var("X"), Term.var("Y")])},
+          {:positive, Atom.new("path", [Term.var("Y"), Term.var("Z")])}
+        ]
+      )
+    )
+  end
+
+  defp reordered_path_base do
+    right_recursive_path_base()
+    |> then(fn program -> %{program | rules: Enum.reverse(program.rules)} end)
+  end
+
+  defp mutually_recursive_path_base do
+    path_base()
+    |> Program.add_relation("reach", [:atom, :atom])
+    |> Program.add_rule(
+      Rule.new(
+        Atom.new("reach", [Term.var("X"), Term.var("Y")]),
+        [{:positive, Atom.new("path", [Term.var("X"), Term.var("Y")])}]
+      )
+    )
+    |> Program.add_rule(
+      Rule.new(
+        Atom.new("path", [Term.var("X"), Term.var("Z")]),
+        [
+          {:positive, Atom.new("edge", [Term.var("X"), Term.var("Y")])},
+          {:positive, Atom.new("reach", [Term.var("Y"), Term.var("Z")])}
         ]
       )
     )

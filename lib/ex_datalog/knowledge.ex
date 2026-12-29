@@ -32,6 +32,10 @@ defmodule ExDatalog.Knowledge do
   which returns `{:partial, knowledge, error}` and sets
   `stats.completeness` to `:partial`.
 
+  `stats.completed_strata` is the number of strata on success. On failure
+  it is the index of the stratum that did not finish, which equals the
+  number of strata that completed.
+
   ## Access functions
 
   - `get/2` — all tuples for a relation.
@@ -40,25 +44,31 @@ defmodule ExDatalog.Knowledge do
   - `relations/1` — list of all relation names in the knowledge base.
   """
 
+  @typedoc """
+  Provenance recorded when `explain: true`.
+
+  Example origin: `%{id: {0, [{"parent", {:alice, :bob}}]}, rule_id: 0, body: [{"parent", {:alice, :bob}}]}`.
+  Aggregate facts also carry `%{aggregate: %{ops: [:count], group: [], input_count: 2, completeness: :complete, witnesses: :not_retained}}`.
+  """
   @type provenance :: %{
           fact_origins: %{
             String.t() => %{
               tuple() =>
                 :base
-                | [
-                    %{
-                      id: {non_neg_integer(), [{String.t(), tuple()}]},
-                      rule_id: non_neg_integer(),
-                      body: [{String.t(), tuple()}]
-                    }
-                  ]
+                | [map()]
             }
           },
           rules: %{non_neg_integer() => ExDatalog.IR.Rule.t()}
         }
 
+  @typedoc "How evaluation ended. Example: `:fixpoint`."
   @type termination :: :fixpoint | :iteration_limit | :timeout
 
+  @typedoc """
+  Evaluation statistics.
+
+  Example: `%{iterations: 2, duration_us: 120, relation_sizes: %{"parent" => 1}, termination: :fixpoint}`.
+  """
   @type stats :: %{
           optional(atom()) => term(),
           iterations: non_neg_integer(),
@@ -68,13 +78,20 @@ defmodule ExDatalog.Knowledge do
           termination: termination()
         }
 
+  @typedoc """
+  Materialized knowledge base.
+
+  Example: `%ExDatalog.Knowledge{relations: %{"parent" => MapSet.new([{:alice, :bob}])}, stats: stats, provenance: nil}`.
+  """
   @type t :: %__MODULE__{
           relations: %{String.t() => MapSet.t(tuple())},
           stats: stats(),
-          provenance: provenance() | nil
+          provenance: provenance() | nil,
+          schemas: map(),
+          internal_relations: MapSet.t(String.t())
         }
 
-  defstruct [:relations, :stats, provenance: nil, schemas: %{}]
+  defstruct [:relations, :stats, provenance: nil, schemas: %{}, internal_relations: MapSet.new()]
 
   @doc """
   Returns all tuples for a relation as a MapSet.
@@ -143,10 +160,12 @@ defmodule ExDatalog.Knowledge do
 
   """
   @spec relations(t()) :: [String.t()]
-  def relations(%__MODULE__{relations: rels}) do
+  def relations(%__MODULE__{relations: rels} = knowledge) do
+    internal = Map.get(knowledge, :internal_relations) || MapSet.new()
+
     rels
     |> Map.keys()
-    |> Enum.reject(&String.starts_with?(&1, "__"))
+    |> Enum.reject(&(String.starts_with?(&1, "__") or MapSet.member?(internal, &1)))
     |> Enum.sort()
   end
 

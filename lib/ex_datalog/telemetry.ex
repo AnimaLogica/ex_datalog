@@ -12,10 +12,15 @@ defmodule ExDatalog.Telemetry do
   | `[:ex_datalog, :materialize, :start]` | Before evaluation | `%{system_time: ...}` | `%{relation_count: ..., stratum_count: ...}` |
   | `[:ex_datalog, :materialize, :stop]` | After evaluation | `%{duration: ..., iterations: ...}` | `%{relation_sizes: ..., stratum_count: ..., storage_type: ...}` |
   | `[:ex_datalog, :materialize, :exception]` | On exception | `%{duration: ...}` | `%{kind: ..., reason: ..., stacktrace: ..., stratum_count: ...}` |
+  | `[:ex_datalog, :materialize, :incomplete]` | Timeout or iteration limit | `%{iterations: ...}` | `%{reason: ..., stratum: ...}` |
+  | `[:ex_datalog, :callback, :failure]` | Callback timeout, exception, or bad result | `%{count: 1}` | `%{reason: ...}` |
 
-  The `:start` event fires before evaluation begins. The `:stop` event fires
-  after evaluation completes (success or error). The `:exception` event fires
-  only when an exception terminates evaluation.
+  Each `materialize.start` is closed by exactly one `stop` or `exception`.
+  A fixpoint emits `stop`. A timeout or iteration limit emits `stop` and
+  `incomplete`. A callback failure emits `callback.failure` and `exception`.
+  `:type_mismatch`, `:arithmetic_limit`, and `:invalid_aggregate_input` emit
+  `exception`. Exception metadata uses the reason atom, not the full error,
+  because `detail` can hold fact values.
 
   ## Zero-overhead when no handlers attached
 
