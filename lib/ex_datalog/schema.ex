@@ -904,8 +904,14 @@ defmodule ExDatalog.Schema do
   defp parse_body_call({:group_by, _, args}) when is_list(args) do
     vars =
       Enum.map(args, fn
-        {name, _, nil} when is_atom(name) -> Atom.to_string(name)
-        other -> raise ExDatalog.DSL.CompileError, message: "invalid group_by #{inspect(other)}"
+        {name, _, nil} when is_atom(name) ->
+          Atom.to_string(name)
+
+        {:__aliases__, _, [name]} when is_atom(name) ->
+          Atom.to_string(name)
+
+        other ->
+          raise ExDatalog.DSL.CompileError, message: "invalid group_by #{inspect(other)}"
       end)
 
     {:group_by, vars}
