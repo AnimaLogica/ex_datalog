@@ -1,7 +1,7 @@
 defmodule ExDatalog.Engine.EvaluatorTest do
   use ExUnit.Case, async: true
 
-  alias ExDatalog.Engine.Evaluator
+  alias ExDatalog.Engine.{Deadline, Evaluator}
   alias ExDatalog.IR
 
   describe "eval_rule_iteration/4" do
@@ -293,6 +293,67 @@ defmodule ExDatalog.Engine.EvaluatorTest do
       full = %{"married" => MapSet.new([{:alice, :carol}, {:bob, :dave}])}
 
       assert Evaluator.check_negative_atom(atom, binding, full) == false
+    end
+  end
+
+  # The joins here are too short to reach a clock check, so a throw can only
+  # come from the step under test.
+  describe "deadline checks" do
+    defp with_expired_deadline(fun) do
+      Deadline.put(System.monotonic_time(:millisecond) - 1)
+      fun.()
+    after
+      Deadline.clear()
+    end
+
+    defp atom(relation, var), do: %IR.Atom{relation: relation, terms: [{:var, var}]}
+
+    defp rule(body) do
+      %IR.Rule{id: 0, head: atom("out", "X"), body: body, stratum: 1, metadata: %{}}
+    end
+
+    defp evaluate(rule, explain?) do
+      facts = %{"p" => MapSet.new([{1}]), "blocked" => MapSet.new([{2}])}
+
+      if explain?,
+        do: Evaluator.eval_rule_derivations(rule, facts, facts, %{}),
+        else: Evaluator.eval_rule_iteration(rule, facts, facts, %{})
+    end
+
+    for explain? <- [false, true] do
+      test "a short join alone does not reach a check, explain: #{explain?}" do
+        rule = rule([{:positive, atom("p", "X")}])
+        assert [_] = with_expired_deadline(fn -> evaluate(rule, unquote(explain?)) end)
+      end
+
+      test "negation checks the deadline, explain: #{explain?}" do
+        rule = rule([{:positive, atom("p", "X")}, {:negative, atom("blocked", "X")}])
+
+        assert catch_throw(with_expired_deadline(fn -> evaluate(rule, unquote(explain?)) end)) ==
+                 {:eval_timeout}
+      end
+
+      test "constraints check the deadline, explain: #{explain?}" do
+        constraint = %IR.Constraint{op: :gt, left: {:var, "X"}, right: {:const, {:int, 0}}}
+        rule = rule([{:positive, atom("p", "X")}, {:constraint, constraint}])
+
+        assert catch_throw(with_expired_deadline(fn -> evaluate(rule, unquote(explain?)) end)) ==
+                 {:eval_timeout}
+      end
+
+      test "aggregation checks the deadline, explain: #{explain?}" do
+        constraint = %IR.Constraint{
+          op: :count,
+          left: {:var, "Y"},
+          right: nil,
+          result: {:var, "X"}
+        }
+
+        rule = rule([{:positive, atom("p", "Y")}, {:constraint, constraint}])
+
+        assert catch_throw(with_expired_deadline(fn -> evaluate(rule, unquote(explain?)) end)) ==
+                 {:eval_timeout}
+      end
     end
   end
 end

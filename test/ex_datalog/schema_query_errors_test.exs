@@ -444,4 +444,22 @@ defmodule ExDatalog.SchemaQueryErrorsTest do
       """)
     end
   end
+
+  test "a lookup query over a predicate name is a compile error" do
+    assert_raise ExDatalog.DSL.CompileError, ~r/relation "big\?" is not declared/, fn ->
+      Code.compile_string("""
+      defmodule LookupPredicateQuery do
+        use ExDatalog.Schema
+        relation :n do
+          field(:n, :integer)
+        end
+        predicate :big?, Kernel, :is_integer, [:integer], :boolean
+        query :bigs do
+          find(X)
+          where(big?(X))
+        end
+      end
+      """)
+    end
+  end
 end

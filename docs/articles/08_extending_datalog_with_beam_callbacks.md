@@ -110,7 +110,7 @@ end
 
 This split mirrors how arithmetic constraints separate inputs from the result slot: `add(A, B, Z)` takes `A` and `B` as inputs and binds `Z`. A value predicate `double(X, Y)` takes `X` as input and binds `Y`.
 
-Argument types are currently informational — their length sets the expected arity, validated against the exported function. The runtime type of each argument is whatever the binding holds.
+Argument types are enforced. The list needs one type per argument passed to the function, not counting the result of a `:value` predicate; a different length is a validation error. Each value is checked before the call, and a mismatch is a `:type_mismatch` evaluation error that `callback_error: :filter` does not hide. A callback built with `Callback.new/4` declares no types and is not checked.
 
 ## The Builder API
 
@@ -387,7 +387,7 @@ These are caller contracts, not engine-enforced. The engine's isolation layer is
 
 BEAM callbacks are the most permissive feature in ExDatalog, and several limits reflect that:
 
-- **No type-level enforcement of arguments.** `arg_types` in `predicate/5` is informational. The validator checks the function exists with the right arity, not that the binding's runtime values match the declared types. Type checking would require either a runtime check (slow, and Elixir doesn't have value types) or a static analysis pass over the program — both out of scope for v0.4.
+- **Argument types are checked at runtime only.** `arg_types` in `predicate/5` is checked against each value before the call. The validator checks that the function exists and that the number of types matches, but it does not prove from the rule that a variable will have the declared type. The result of a `:value` predicate has no declared type; the head column it reaches checks it.
 
 - **No cancellation.** As discussed above, the timeout is a wait-side deadline, not a cooperative cancel. A callback stuck in a NIF cannot be interrupted.
 

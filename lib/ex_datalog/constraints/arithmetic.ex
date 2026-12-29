@@ -15,8 +15,10 @@ defmodule ExDatalog.Constraints.Arithmetic do
   @behaviour ExDatalog.Constraint
 
   alias ExDatalog.Constraint.Context
+  alias ExDatalog.DecimalContext
   alias ExDatalog.Engine.Binding
   alias ExDatalog.IR
+  alias ExDatalog.Value
 
   @impl ExDatalog.Constraint
   @doc """
@@ -61,48 +63,44 @@ defmodule ExDatalog.Constraints.Arithmetic do
        do: bind_or_check(binding, name, div(left, right))
 
   defp apply_arithmetic(op, left, right, {:var, name}, binding) do
-    with {:ok, left_d} <- to_decimal(left),
-         {:ok, right_d} <- to_decimal(right) do
-      decimal_op(op, left_d, right_d, name, binding)
+    if numeric?(left) and numeric?(right) do
+      decimal_op(op, left, right, name, binding)
     else
-      :error -> :filter
+      :filter
     end
   end
 
   defp apply_arithmetic(_op, _left, _right, _result, _binding), do: :filter
 
-  defp decimal_op(:div, _left, right, _name, _binding) when right.coef == 0, do: :filter
-
   defp decimal_op(op, left, right, name, binding) do
     result =
-      case op do
-        :add -> ExDatalog.Value.exact_add(left, right)
-        :sub -> ExDatalog.Value.exact_sub(left, right)
-        :mul -> ExDatalog.Value.exact_mul(left, right)
-        :div -> Decimal.div(left, right)
-      end
+      DecimalContext.limited(fn ->
+        decimal_result(op, to_decimal(left), to_decimal(right))
+      end)
 
-    bind_or_check(binding, name, ExDatalog.Value.canonical(result))
-  rescue
-    ArgumentError ->
-      throw(
-        {:evaluation_error,
-         %ExDatalog.EvaluationError{reason: :arithmetic_limit, detail: :arithmetic_limit}}
-      )
+    case result do
+      :division_by_zero -> :filter
+      value -> bind_or_check(binding, name, value)
+    end
   end
 
-  defp to_decimal(value) when is_integer(value),
-    do: {:ok, ExDatalog.Value.decimal_from_integer(value)}
+  defp decimal_result(:add, left, right), do: Value.exact_add(left, right)
+  defp decimal_result(:sub, left, right), do: Value.exact_sub(left, right)
+  defp decimal_result(:mul, left, right), do: Value.exact_mul(left, right)
+  defp decimal_result(:div, _left, %Decimal{coef: 0}), do: :division_by_zero
+  defp decimal_result(:div, left, right), do: Value.canonical(Decimal.div(left, right))
 
-  defp to_decimal(%Decimal{} = value), do: {:ok, ExDatalog.Value.canonical(value)}
-  defp to_decimal(_), do: :error
+  defp numeric?(value), do: is_integer(value) or is_struct(value, Decimal)
+
+  defp to_decimal(value) when is_integer(value), do: Value.decimal_from_integer(value)
+  defp to_decimal(%Decimal{} = value), do: Value.canonical(value)
 
   # An already-bound result is an equality check. Overwriting it would derive
   # a tuple that the body never matched.
   defp bind_or_check(binding, name, value) do
     case Map.fetch(binding, name) do
       {:ok, existing} ->
-        if ExDatalog.Value.equal?(existing, value), do: {:ok, binding}, else: :filter
+        if Value.equal?(existing, value), do: {:ok, binding}, else: :filter
 
       :error ->
         {:ok, Map.put(binding, name, value)}

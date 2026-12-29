@@ -29,6 +29,8 @@ defmodule ExDatalog.Engine.Join do
   @type binding :: Binding.t()
   @type ir_term :: IR.ir_term()
 
+  @check_every 256
+
   @doc """
   Matches a storage tuple against a list of IR terms, extending the binding.
 
@@ -135,24 +137,28 @@ defmodule ExDatalog.Engine.Join do
   """
   @spec join([binding()], [ir_term()], [tuple()]) :: [binding()]
   def join(bindings, terms, tuples) do
-    Enum.reduce(bindings, [], fn binding, acc ->
-      Deadline.check!()
-      matched = match_tuples(tuples, terms, binding)
+    {joined, _left} =
+      Enum.reduce(bindings, {[], @check_every}, fn binding, {acc, left} ->
+        scan(tuples, terms, binding, acc, left)
+      end)
 
-      Enum.reverse(matched) ++ acc
-    end)
-    |> Enum.reverse()
+    Enum.reverse(joined)
   end
 
-  defp match_tuples(tuples, terms, binding) do
-    tuples
-    |> Enum.reduce([], fn tuple, inner ->
-      case match_tuple(terms, tuple, binding) do
-        {:ok, extended} -> [extended | inner]
-        :no_match -> inner
-      end
-    end)
-    |> Enum.reverse()
+  # Reads the clock once per `@check_every` tuples over the whole join, so one
+  # long scan is interrupted as readily as many short ones.
+  defp scan([], _terms, _binding, acc, left), do: {acc, left}
+
+  defp scan(tuples, terms, binding, acc, 0) do
+    Deadline.check!()
+    scan(tuples, terms, binding, acc, @check_every)
+  end
+
+  defp scan([tuple | rest], terms, binding, acc, left) do
+    case match_tuple(terms, tuple, binding) do
+      {:ok, extended} -> scan(rest, terms, binding, [extended | acc], left - 1)
+      :no_match -> scan(rest, terms, binding, acc, left - 1)
+    end
   end
 
   @doc false

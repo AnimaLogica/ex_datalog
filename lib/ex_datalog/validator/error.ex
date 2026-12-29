@@ -24,7 +24,7 @@ defmodule ExDatalog.Validator.Error do
   | `:multiple_aggregates` | 2 | Unused since v0.7; several aggregates in one rule are allowed |
   | `:aggregate_in_recursion` | 2 | An aggregate appears in a self-recursive rule |
   | `:unstratified_aggregate` | 2 | An aggregate's input relation is not in a strictly lower stratum |
-  | `:invalid_callback` | 2 | A callback references a missing module/function or wrong arity |
+  | `:invalid_callback` | 2 | A callback references a missing module/function or wrong arity, or declares the wrong number of argument types |
   | `:invalid_type` | 1 | A relation declares an unsupported type name |
   | `:type_mismatch` | 1 | A fact, constant, or variable disagrees with a declared column type |
   | `:aggregate_output_bound` | 2 | An aggregate output is already bound or repeated |

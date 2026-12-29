@@ -132,12 +132,23 @@ defmodule ExDatalog.Engine.JoinTest do
     end
   end
 
-  test "join checks the evaluation deadline" do
+  test "join checks the evaluation deadline within one long scan" do
     Deadline.put(System.monotonic_time(:millisecond) - 1)
+    tuples = for n <- 1..1_000, do: {n}
 
     try do
-      assert catch_throw(Join.join([%{"X" => :alice}], [{:var, "X"}], [{:alice}])) ==
-               {:eval_timeout}
+      assert catch_throw(Join.join([%{}], [{:var, "X"}], tuples)) == {:eval_timeout}
+    after
+      Deadline.clear()
+    end
+  end
+
+  test "join checks the evaluation deadline across many short scans" do
+    Deadline.put(System.monotonic_time(:millisecond) - 1)
+    bindings = for n <- 1..1_000, do: %{"Y" => n}
+
+    try do
+      assert catch_throw(Join.join(bindings, [{:var, "X"}], [{:alice}])) == {:eval_timeout}
     after
       Deadline.clear()
     end

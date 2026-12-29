@@ -23,4 +23,18 @@ defmodule ExDatalog.DecimalContext do
       rounding: Keyword.get(opts, :decimal_rounding, @default_rounding)
     }
   end
+
+  @doc false
+  # The exact Decimal helpers raise when a value passes the digit limit. Inside
+  # an evaluation that is a structured error, not a crash.
+  @spec limited((-> result)) :: result when result: term()
+  def limited(fun) do
+    fun.()
+  rescue
+    ArgumentError ->
+      throw(
+        {:evaluation_error,
+         %ExDatalog.EvaluationError{reason: :arithmetic_limit, detail: :arithmetic_limit}}
+      )
+  end
 end

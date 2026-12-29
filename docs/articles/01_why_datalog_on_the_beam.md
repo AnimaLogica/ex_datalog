@@ -35,11 +35,11 @@ defp fixpoint(ctx) do
 end
 ```
 
-The BEAM's tail-call optimization ensures this loop runs in constant stack space, even for programs requiring thousands of iterations. The default iteration limit is 10,000, configurable via `max_iterations`. Timeouts are checked each iteration using monotonic time, avoiding clock drift:
+The BEAM's tail-call optimization ensures this loop runs in constant stack space, even for programs requiring thousands of iterations. The default iteration limit is 10,000, configurable via `max_iterations`. Timeouts use monotonic time, avoiding clock drift. The limit covers the whole evaluation, and it is checked on each iteration and inside long joins, negation, and aggregation:
 
 ```elixir
-if System.monotonic_time(:millisecond) > ctx.deadline do
-  %{ctx | termination: :timeout}
+if System.monotonic_time(:millisecond) > deadline_ms do
+  throw({:eval_timeout})
 ```
 
 A completed fixpoint returns `{:ok, knowledge}` with `stats.termination == :fixpoint`. A timeout or iteration limit fails closed and returns `{:error, error}` unless `on_incomplete: :partial` is set.

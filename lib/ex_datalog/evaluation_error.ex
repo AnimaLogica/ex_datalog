@@ -12,10 +12,15 @@ defmodule ExDatalog.EvaluationError do
   Query construction failures use `:invalid_query`. Parameter maps that do
   not match the declared query use `:invalid_parameters`. A snapshot that
   is incomplete or goal-scoped uses `:incomplete_snapshot`.
+
+  An error raised while a rule runs also carries `stratum`, `rule_id` (the
+  compiled rule id), `elapsed_ms`, and `iterations`, the number of iterations
+  that finished before it, over all strata. A timeout or iteration limit has
+  no `rule_id`.
   """
 
   @enforce_keys [:reason]
-  defexception [:reason, :stratum, :iterations, :elapsed_ms, :detail]
+  defexception [:reason, :stratum, :iterations, :elapsed_ms, :detail, :rule_id]
 
   @typedoc "Evaluation failure reason. Example: `:timeout`."
   @type reason ::
@@ -42,7 +47,8 @@ defmodule ExDatalog.EvaluationError do
           stratum: non_neg_integer() | nil,
           iterations: non_neg_integer() | nil,
           elapsed_ms: non_neg_integer() | nil,
-          detail: term()
+          detail: term(),
+          rule_id: non_neg_integer() | nil
         }
 
   @impl true

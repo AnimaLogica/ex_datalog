@@ -203,18 +203,19 @@ defmodule ExDatalog.Compiler do
          stratum
        ) do
     ir_head = IR.from_atom(head)
+    wildcards = {ExDatalog.Rule.variables(rule), []}
 
-    {ir_body, _counter} =
-      Enum.map_reduce(body, 0, fn
-        {:positive, %ExDatalog.Atom{} = atom}, counter ->
-          {ir_atom, counter} = freshen_wildcards(IR.from_atom(atom), counter)
-          {{:positive, ir_atom}, counter}
+    {ir_body, {_taken, wildcard_vars}} =
+      Enum.map_reduce(body, wildcards, fn
+        {:positive, %ExDatalog.Atom{} = atom}, wildcards ->
+          {ir_atom, wildcards} = freshen_wildcards(IR.from_atom(atom), wildcards)
+          {{:positive, ir_atom}, wildcards}
 
-        {:negative, %ExDatalog.Atom{} = atom}, counter ->
-          {{:negative, IR.from_atom(atom)}, counter}
+        {:negative, %ExDatalog.Atom{} = atom}, wildcards ->
+          {{:negative, IR.from_atom(atom)}, wildcards}
 
-        {:callback, %ExDatalog.Callback{} = cb}, counter ->
-          {{:callback, IR.from_callback(cb)}, counter}
+        {:callback, %ExDatalog.Callback{} = cb}, wildcards ->
+          {{:callback, IR.from_callback(cb)}, wildcards}
       end)
 
     ir_constraints = Enum.map(constraints, fn c -> {:constraint, IR.from_constraint(c)} end)
@@ -224,7 +225,7 @@ defmodule ExDatalog.Compiler do
       head: ir_head,
       body: ir_body ++ ir_constraints,
       stratum: stratum,
-      metadata: %{group_by: rule.group_by}
+      metadata: %{group_by: rule.group_by, wildcard_vars: Enum.reverse(wildcard_vars)}
     }
   end
 
@@ -232,14 +233,25 @@ defmodule ExDatalog.Compiler do
 
   # Wildcards do not bind, so provenance cannot reconstruct a ground body
   # atom from the binding alone. Give each positive-body wildcard a fresh
-  # internal variable so grounded derivation lists stay complete.
-  defp freshen_wildcards(%IR.Atom{terms: terms} = atom, counter) do
-    {terms, counter} =
-      Enum.map_reduce(terms, counter, fn
-        :wildcard, n -> {{:var, "__wildcard_#{n}"}, n + 1}
-        term, n -> {term, n}
+  # internal variable so grounded derivation lists stay complete. The names
+  # avoid the rule's own variables, and the rule metadata records them so the
+  # engine never has to recognise them by prefix.
+  defp freshen_wildcards(%IR.Atom{terms: terms} = atom, wildcards) do
+    {terms, wildcards} =
+      Enum.map_reduce(terms, wildcards, fn
+        :wildcard, {taken, fresh} ->
+          name = fresh_name(taken, length(fresh))
+          {{:var, name}, {[name | taken], [name | fresh]}}
+
+        term, wildcards ->
+          {term, wildcards}
       end)
 
-    {%IR.Atom{atom | terms: terms}, counter}
+    {%IR.Atom{atom | terms: terms}, wildcards}
+  end
+
+  defp fresh_name(taken, n) do
+    name = "__wildcard_#{n}"
+    if name in taken, do: fresh_name(taken, n + 1), else: name
   end
 end

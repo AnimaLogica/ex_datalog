@@ -71,12 +71,13 @@ defmodule ExDatalog.Constraints.Comparison do
     Decimal.compare(left, right)
   end
 
+  # `Decimal.new/1` keeps every digit, so a comparison has no digit limit.
   defp compare(left, %Decimal{} = right) when is_integer(left) do
-    Decimal.compare(ExDatalog.Value.decimal_from_integer(left), right)
+    Decimal.compare(Decimal.new(left), right)
   end
 
   defp compare(%Decimal{} = left, right) when is_integer(right) do
-    Decimal.compare(left, ExDatalog.Value.decimal_from_integer(right))
+    Decimal.compare(left, Decimal.new(right))
   end
 
   defp compare(_, _), do: :incomparable

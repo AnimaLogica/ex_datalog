@@ -181,7 +181,38 @@ defmodule ExDatalog.Validator do
     end)
   end
 
-  defp check_callback(errors, %ExDatalog.Callback{module: m, function: f, args: args}, context) do
+  defp check_callback(errors, %ExDatalog.Callback{} = callback, context) do
+    errors
+    |> check_callback_exported(callback, context)
+    |> check_callback_arg_types(callback, context)
+  end
+
+  defp check_callback_arg_types(errors, %ExDatalog.Callback{arg_types: nil}, _context), do: errors
+
+  defp check_callback_arg_types(errors, %ExDatalog.Callback{} = callback, context) do
+    %{module: m, function: f, args: args, arg_types: types} = callback
+    arity = length(args)
+
+    if is_list(types) and length(types) == arity do
+      errors
+    else
+      [
+        Error.new(
+          :invalid_callback,
+          Map.merge(context, %{module: m, function: f, arity: arity, arg_types: types}),
+          "#{location(context)} callback #{inspect(m)}.#{f}/#{arity} " <>
+            "takes #{arity} argument(s), but its declared argument types are #{inspect(types)}"
+        )
+        | errors
+      ]
+    end
+  end
+
+  defp check_callback_exported(
+         errors,
+         %ExDatalog.Callback{module: m, function: f, args: args},
+         context
+       ) do
     arity = length(args)
 
     if Code.ensure_loaded?(m) and function_exported?(m, f, arity) do

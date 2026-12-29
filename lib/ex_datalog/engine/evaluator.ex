@@ -148,82 +148,53 @@ defmodule ExDatalog.Engine.Evaluator do
   # non-aggregate filters and negation, group by the head variables other than
   # the aggregate result, reduce each group, then project.
   defp eval_aggregate_rule(%IR.Rule{} = rule, full, ctx) do
-    aggregates = find_aggregates(rule.body)
-
-    joined = join_positive_body([%{}], rule.body, full)
-    filtered = apply_constraints(rule.body, joined, ctx)
-    with_callbacks = apply_callbacks(rule.body, filtered, ctx)
-    bindings = apply_negation(rule.body, with_callbacks, full)
-
-    result_vars =
-      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{result: {:var, name}} -> name end)
-
-    group_vars =
-      case Map.get(rule.metadata, :group_by) do
-        vars when is_list(vars) and vars != [] -> vars
-        _ -> aggregate_group_vars(rule.head, result_vars)
-      end
-
-    specs =
-      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{
-                                op: op,
-                                left: {:var, input_var},
-                                result: {:var, result_var}
-                              } ->
-        {op, input_var, result_var}
-      end)
-
-    bindings
-    |> Aggregate.group_and_reduce_many(group_vars, specs)
-    |> Enum.map(&Join.project(rule.head, &1))
+    {groups, _specs} = aggregate_groups(rule, full, ctx)
+    Enum.map(groups, fn {_group, _count, reduced} -> Join.project(rule.head, reduced) end)
   end
 
   defp eval_aggregate_derivations(%IR.Rule{} = rule, full, ctx) do
-    aggregates = find_aggregates(rule.body)
+    {groups, specs} = aggregate_groups(rule, full, ctx)
+    ops = Enum.map(specs, &elem(&1, 0))
 
-    joined = join_positive_body([%{}], rule.body, full)
-    filtered = apply_constraints(rule.body, joined, ctx)
-    with_callbacks = apply_callbacks(rule.body, filtered, ctx)
-    bindings = apply_negation(rule.body, with_callbacks, full)
-
-    result_vars =
-      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{result: {:var, name}} -> name end)
-
-    group_vars =
-      case Map.get(rule.metadata, :group_by) do
-        vars when is_list(vars) and vars != [] -> vars
-        _ -> aggregate_group_vars(rule.head, result_vars)
-      end
-
-    specs =
-      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{
-                                op: op,
-                                left: {:var, input_var},
-                                result: {:var, result_var}
-                              } ->
-        {op, input_var, result_var}
-      end)
-
-    bindings
-    |> Enum.group_by(fn binding -> Map.take(binding, group_vars) end)
-    |> Enum.map(fn {group, group_bindings} ->
-      reduced =
-        group_bindings
-        |> Aggregate.group_and_reduce_many(group_vars, specs)
-        |> hd()
-
-      tuple = Join.project(rule.head, reduced)
-
+    Enum.map(groups, fn {group, count, reduced} ->
       evidence = %{
-        ops: Enum.map(specs, &elem(&1, 0)),
+        ops: ops,
         group: group,
-        input_count: length(group_bindings),
+        input_count: count,
         completeness: :complete,
         witnesses: :not_retained
       }
 
-      {tuple, [], evidence}
+      {Join.project(rule.head, reduced), [], evidence}
     end)
+  end
+
+  defp aggregate_groups(rule, full, ctx) do
+    aggregates = find_aggregates(rule.body)
+
+    bindings =
+      [%{}]
+      |> join_positive_body(rule.body, full)
+      |> collected_bindings(rule, full, ctx)
+
+    specs =
+      Enum.map(aggregates, fn %ExDatalog.IR.Constraint{
+                                op: op,
+                                left: {:var, input_var},
+                                result: {:var, result_var}
+                              } ->
+        {op, input_var, result_var}
+      end)
+
+    result_vars = Enum.map(specs, &elem(&1, 2))
+
+    group_vars =
+      case Map.get(rule.metadata, :group_by) do
+        vars when is_list(vars) and vars != [] -> vars
+        _ -> aggregate_group_vars(rule.head, result_vars)
+      end
+
+    {Aggregate.reduce_groups(bindings, group_vars, specs), specs}
   end
 
   defp find_aggregates(body) do
@@ -432,25 +403,32 @@ defmodule ExDatalog.Engine.Evaluator do
           not ExDatalog.Constraint.aggregate_op?(op),
           do: c
 
-    Enum.flat_map(bindings, fn b ->
-      Deadline.check!()
+    if constraints == [] do
+      bindings
+    else
+      Enum.flat_map(bindings, &apply_binding_constraints(constraints, &1, ctx))
+    end
+  end
 
-      case ConstraintEval.apply(constraints, b, ctx) do
-        {:ok, new_b} -> [new_b]
-        :filter -> []
-      end
-    end)
+  defp apply_binding_constraints(constraints, binding, ctx) do
+    Deadline.check!()
+
+    case ConstraintEval.apply(constraints, binding, ctx) do
+      {:ok, new_binding} -> [new_binding]
+      :filter -> []
+    end
   end
 
   defp apply_negation(body, bindings, full) do
     negative_atoms = for {:negative, atom} <- body, do: atom
 
-    Enum.filter(bindings, fn binding ->
-      Deadline.check!()
-
-      Enum.all?(negative_atoms, fn atom ->
-        check_negative_atom(atom, binding, full)
+    if negative_atoms == [] do
+      bindings
+    else
+      Enum.filter(bindings, fn binding ->
+        Deadline.check!()
+        Enum.all?(negative_atoms, &check_negative_atom(&1, binding, full))
       end)
-    end)
+    end
   end
 end

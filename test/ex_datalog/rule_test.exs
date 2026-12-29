@@ -171,4 +171,12 @@ defmodule ExDatalog.RuleTest do
       assert Rule.has_negation?(rule) == false
     end
   end
+
+  test "new/4 rejects an unknown option" do
+    head = ExDatalog.Atom.new("p", [ExDatalog.Term.var("X")])
+
+    assert_raise ArgumentError, ~r/unknown keys \[:groupby\]/, fn ->
+      ExDatalog.Rule.new(head, [], [], groupby: ["X"])
+    end
+  end
 end

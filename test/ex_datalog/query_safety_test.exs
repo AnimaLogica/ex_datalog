@@ -305,4 +305,19 @@ defmodule ExDatalog.QuerySafetyTest do
       """)
     end
   end
+
+  test "query options must be a keyword list" do
+    query =
+      ExDatalog.Query.new(
+        find: ["X"],
+        body: [{:positive, ExDatalog.Atom.new("p", [ExDatalog.Term.var("X")])}]
+      )
+
+    program = ExDatalog.Program.new() |> ExDatalog.Program.add_relation("p", [:atom])
+
+    for opts <- [%{explain: true}, [:explain]] do
+      assert {:error, %ExDatalog.EvaluationError{reason: :invalid_option}} =
+               ExDatalog.query(program, query, %{}, opts)
+    end
+  end
 end

@@ -45,17 +45,41 @@ defmodule ExDatalog.Knowledge do
   """
 
   @typedoc """
-  Provenance recorded when `explain: true`.
+  What an aggregate derivation records in place of its input rows.
 
-  Example origin: `%{id: {0, [{"parent", {:alice, :bob}}]}, rule_id: 0, body: [{"parent", {:alice, :bob}}]}`.
-  Aggregate facts also carry `%{aggregate: %{ops: [:count], group: [], input_count: 2, completeness: :complete, witnesses: :not_retained}}`.
+  Example: `%{ops: [:count], group: %{"D" => :eng}, input_count: 2, completeness: :complete, witnesses: :not_retained}`.
+  """
+  @type aggregate_evidence :: %{
+          ops: [atom()],
+          group: %{String.t() => term()},
+          input_count: pos_integer(),
+          completeness: :complete,
+          witnesses: :not_retained
+        }
+
+  @typedoc """
+  One way a fact was derived. `aggregate` is present only for aggregate rules,
+  whose `body` is empty.
+
+  Example: `%{id: {0, [{"parent", {:alice, :bob}}]}, rule_id: 0, body: [{"parent", {:alice, :bob}}]}`.
+  """
+  @type derivation :: %{
+          required(:id) => {non_neg_integer(), [{String.t(), tuple()}]},
+          required(:rule_id) => non_neg_integer(),
+          required(:body) => [{String.t(), tuple()}],
+          optional(:aggregate) => aggregate_evidence()
+        }
+
+  @typedoc """
+  Provenance recorded when `explain: true`. A base fact's origin is `:base`.
+  A derived fact's origin is the list of its derivations.
+
+  Example: `%{fact_origins: %{"parent" => %{{:alice, :bob} => :base}}, rules: %{}}`.
   """
   @type provenance :: %{
           fact_origins: %{
             String.t() => %{
-              tuple() =>
-                :base
-                | [map()]
+              tuple() => :base | [derivation()]
             }
           },
           rules: %{non_neg_integer() => ExDatalog.IR.Rule.t()}

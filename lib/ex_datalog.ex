@@ -408,6 +408,9 @@ defmodule ExDatalog do
 
   defp reject_query_options(opts) do
     cond do
+      not Keyword.keyword?(opts) ->
+        ExDatalog.Options.validate(opts)
+
       Keyword.get(opts, :on_incomplete, :error) == :partial ->
         {:error,
          %ExDatalog.EvaluationError{

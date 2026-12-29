@@ -363,4 +363,95 @@ defmodule ExDatalog.ValueBoundaryTest do
       """)
     end
   end
+
+  describe "Decimal digit limit" do
+    defp limit_result(rows, types, constraint, opts) do
+      program =
+        Program.new()
+        |> Program.add_relation("n", types)
+        |> Program.add_relation("out", [:any])
+
+      vars = Enum.take([Term.var("X"), Term.var("Y")], length(types))
+
+      rows
+      |> Enum.reduce(program, &Program.add_fact(&2, "n", &1))
+      |> Program.add_rule(
+        Rule.new(Atom.new("out", [Term.var("Z")]), [{:positive, Atom.new("n", vars)}], [
+          constraint
+        ])
+      )
+      |> ExDatalog.materialize(opts)
+    end
+
+    for op <- [:sum, :avg], explain? <- [false, true] do
+      test "#{op} past the limit is arithmetic_limit, explain: #{explain?}" do
+        rows = [[Decimal.new("1E600")], [Decimal.new("1E-600")]]
+        constraint = apply(Constraint, unquote(op), [Term.var("X"), Term.var("Z")])
+
+        assert {:error, %ExDatalog.EvaluationError{reason: :arithmetic_limit, rule_id: 0}} =
+                 limit_result(rows, [:decimal], constraint, explain: unquote(explain?))
+      end
+    end
+
+    test "avg of integers too long for a Decimal is arithmetic_limit" do
+      rows = [[Integer.pow(10, 1_100) + 1]]
+
+      assert {:error, %ExDatalog.EvaluationError{reason: :arithmetic_limit}} =
+               limit_result(rows, [:integer], Constraint.avg(Term.var("X"), Term.var("Z")), [])
+    end
+
+    test "an integer too long to promote is arithmetic_limit" do
+      rows = [[Integer.pow(10, 1_100) + 1, Decimal.new("1.5")]]
+      constraint = Constraint.add(Term.var("X"), Term.var("Y"), Term.var("Z"))
+
+      assert {:error, %ExDatalog.EvaluationError{reason: :arithmetic_limit}} =
+               limit_result(rows, [:integer, :decimal], constraint, [])
+    end
+
+    test "comparing a long integer with a Decimal is exact and has no limit" do
+      program =
+        Program.new()
+        |> Program.add_relation("n", [:integer, :decimal])
+        |> Program.add_relation("out", [:decimal])
+        |> Program.add_fact("n", [Integer.pow(10, 1_100) + 1, Decimal.new("1.5")])
+        |> Program.add_fact("n", [1, Decimal.new("2.5")])
+        |> Program.add_rule(
+          Rule.new(
+            Atom.new("out", [Term.var("Y")]),
+            [{:positive, Atom.new("n", [Term.var("X"), Term.var("Y")])}],
+            [Constraint.gt(Term.var("X"), Term.var("Y"))]
+          )
+        )
+
+      assert {:ok, knowledge} = ExDatalog.materialize(program)
+      assert Knowledge.get(knowledge, "out") == MapSet.new([{Decimal.new("1.5")}])
+    end
+  end
+
+  describe "callback argument type count" do
+    for {types, label} <- [{[], "too few"}, {[:integer, :integer], "too many"}] do
+      test "#{label} declared types are a validation error" do
+        callback = %{
+          Callback.new(Preds, :echo, [Term.var("X")], Term.var("Y"))
+          | arg_types: unquote(types)
+        }
+
+        program =
+          Program.new()
+          |> Program.add_relation("src", [:integer])
+          |> Program.add_relation("out", [:integer])
+          |> Program.add_rule(
+            Rule.new(Atom.new("out", [Term.var("Y")]), [
+              {:positive, Atom.new("src", [Term.var("X")])},
+              {:callback, callback}
+            ])
+          )
+
+        assert {:error, [%{kind: :invalid_callback, message: message}]} =
+                 ExDatalog.validate(program)
+
+        assert message =~ "declared argument types"
+      end
+    end
+  end
 end

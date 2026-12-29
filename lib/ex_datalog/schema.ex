@@ -499,10 +499,15 @@ defmodule ExDatalog.Schema do
   end
 
   defp validate_query_relations!(q, relation_names, predicate_names) do
-    needed = if q.query, do: query_relations(q.query), else: [q.relation]
+    # A lookup query reads one relation. Only a conjunctive body may also
+    # call a predicate.
+    {needed, declared} =
+      if q.query,
+        do: {query_relations(q.query), MapSet.union(relation_names, predicate_names)},
+        else: {[q.relation], relation_names}
 
     Enum.each(needed, fn rel ->
-      unless MapSet.member?(relation_names, rel) or MapSet.member?(predicate_names, rel) do
+      unless MapSet.member?(declared, rel) do
         raise ExDatalog.DSL.CompileError,
           message: "query #{q.name}: relation #{inspect(rel)} is not declared"
       end
@@ -1553,8 +1558,10 @@ defmodule ExDatalog.Schema do
 
   - `name` — the predicate name used in rule bodies.
   - `module` / `function` — the Elixir function to call.
-  - `arg_types` — declared argument types (currently informational; their
-    length sets the callback arity).
+  - `arg_types` — declared types of the arguments passed to the function,
+    one per argument. A `:value` predicate does not list its result. A
+    different number of types is a validation error. Each value is checked
+    before the call, and a mismatch is a `:type_mismatch` evaluation error.
   - `return_type` — `:boolean` (filter) or `:value` (binds the last argument
     position as the result variable).
 
@@ -1563,8 +1570,9 @@ defmodule ExDatalog.Schema do
 
   The referenced `module.function` is called at evaluation time in an
   isolated, monitored process. A `:callback_timeout_ms` option
-  (default 100ms) applies to each call; timeouts and exceptions filter
-  the binding.
+  (default 100ms) applies to each call. A timeout, an exception, or an
+  invalid result is an evaluation error unless `callback_error: :filter`
+  is set.
   """
   defmacro predicate(name, module, function, arg_types, return_type) do
     quote do

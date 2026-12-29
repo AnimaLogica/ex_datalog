@@ -87,8 +87,7 @@ defmodule ExDatalog.EngineRuntimeTest do
     assert map_k.stats.iterations == ets_k.stats.iterations
     assert map_e.reason == ets_e.reason
 
-    assert map_size(map_k.provenance.fact_origins["r"]) ==
-             map_size(ets_k.provenance.fact_origins["r"])
+    assert map_k.provenance.fact_origins == ets_k.provenance.fact_origins
   end
 
   test "completed_strata is the stratum count on success" do
@@ -107,13 +106,16 @@ defmodule ExDatalog.EngineRuntimeTest do
     assert knowledge.stats.completed_strata > 0
   end
 
-  test "exact iteration limit still records provenance for derived facts" do
+  # The last pass over a cycle derives no new fact, only new derivations of
+  # known facts, so counting facts would not notice a lost pass.
+  test "an exact iteration limit records every derivation" do
     program =
       Program.new()
       |> Program.add_relation("edge", [:atom, :atom])
       |> Program.add_relation("path", [:atom, :atom])
       |> Program.add_fact("edge", [:a, :b])
       |> Program.add_fact("edge", [:b, :c])
+      |> Program.add_fact("edge", [:c, :a])
       |> Program.add_rule(
         Rule.new(
           Atom.new("path", [Term.var("X"), Term.var("Y")]),
@@ -137,8 +139,94 @@ defmodule ExDatalog.EngineRuntimeTest do
 
     assert Knowledge.get(limited, "path") == Knowledge.get(full, "path")
 
-    assert map_size(limited.provenance.fact_origins["path"]) ==
-             map_size(full.provenance.fact_origins["path"])
+    assert Enum.any?(full.provenance.fact_origins["path"], fn {_, list} -> length(list) > 1 end)
+    assert limited.provenance.fact_origins == full.provenance.fact_origins
+  end
+
+  test "timeout_ms covers all strata together" do
+    slow = fn head, source ->
+      Rule.new(Atom.new(head, [Term.var("X")]), [
+        {:positive, Atom.new(source, [Term.var("X")])},
+        {:negative, Atom.new("none", [Term.var("X")])},
+        {:callback, Callback.new(Slow, :ok?, [Term.var("X")])}
+      ])
+    end
+
+    program =
+      Enum.reduce(["p", "none", "q", "r"], Program.new(), &Program.add_relation(&2, &1, [:atom]))
+      |> Program.add_fact("p", [:a])
+      |> Program.add_rule(slow.("q", "p"))
+      |> Program.add_rule(slow.("r", "q"))
+
+    # Each callback sleeps 80 ms, so either one fits in the limit, not both.
+    assert {:error, %ExDatalog.EvaluationError{reason: :timeout}} =
+             ExDatalog.materialize(program, timeout_ms: 120, callback_timeout_ms: 1000)
+  end
+
+  describe "error context" do
+    defp failing_program(source_rules) do
+      program =
+        Enum.reduce(["p", "s0", "s1", "s2", "none"], Program.new(), fn name, acc ->
+          Program.add_relation(acc, name, [:any])
+        end)
+        |> Program.add_relation("out", [:integer])
+        |> Program.add_fact("p", [:a])
+
+      Enum.reduce(source_rules, program, &Program.add_rule(&2, &1))
+    end
+
+    defp copy(head, source, extra \\ []) do
+      Rule.new(
+        Atom.new(head, [Term.var("X")]),
+        [{:positive, Atom.new(source, [Term.var("X")])} | extra]
+      )
+    end
+
+    test "names the stratum, the rule, and the iterations that finished" do
+      # The copies run in earlier iterations than the rule that fails.
+      program =
+        failing_program([
+          copy("s0", "p"),
+          copy("s1", "s0"),
+          copy("s2", "s1"),
+          copy("out", "s2", [{:negative, Atom.new("none", [Term.var("X")])}])
+        ])
+
+      {:ok, ir} = ExDatalog.compile(program)
+      failing = Enum.find(ir.rules, &(&1.head.relation == "out"))
+
+      for explain? <- [false, true] do
+        assert {:error, error} = ExDatalog.materialize(program, explain: explain?)
+        assert error.reason == :type_mismatch
+        assert error.stratum == failing.stratum
+        assert error.rule_id == failing.id
+        assert error.iterations > 0
+        assert is_integer(error.elapsed_ms)
+      end
+    end
+
+    test "a first-pass failure reports zero finished iterations" do
+      assert {:error, %{reason: :type_mismatch, iterations: 0}} =
+               ExDatalog.materialize(failing_program([copy("out", "p")]))
+    end
+
+    test "a failure in the second pass of a recursive stratum reports one iteration" do
+      # Pass one derives `s0` from `p`. Pass two fails on `out`.
+      program =
+        failing_program([copy("s0", "p"), copy("out", "s0"), copy("s0", "out")])
+
+      assert {:error, %{reason: :type_mismatch, iterations: 1}} =
+               ExDatalog.materialize(program)
+    end
+
+    test "evaluation leaves nothing in the caller's process dictionary" do
+      # Restoring the Decimal context stores it, so set it first.
+      Decimal.Context.set(Decimal.Context.get())
+      before = Process.get() |> Enum.sort()
+      assert {:error, _} = ExDatalog.materialize(failing_program([copy("out", "p")]))
+      assert {:ok, _} = ExDatalog.materialize(failing_program([copy("s0", "p")]))
+      assert Process.get() |> Enum.sort() == before
+    end
   end
 
   defp attach(events) do

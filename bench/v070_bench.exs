@@ -113,6 +113,20 @@ finance_trades = PositionsPnL.golden_trades()
 finance_marks = PositionsPnL.golden_marks()
 finance_allocs = PositionsPnL.golden_allocations()
 
+# 10 books, 5 instruments, 6 trades each: 300 trades and 150 allocations.
+desk_trades =
+  for book <- 1..10, instrument <- 1..5, n <- 1..6 do
+    side = if n <= 3, do: :buy, else: :sell
+    id = String.to_atom("t#{book}_#{instrument}_#{n}")
+
+    PositionsPnL.trade_tuple(
+      {id, :"book#{book}", :"inst#{instrument}", side, "10", "#{100 + n}.25", n}
+    )
+  end
+
+desk_marks = for instrument <- 1..5, do: {:"inst#{instrument}", Decimal.new("104.5")}
+desk_allocs = PositionsPnL.allocate_fifo(desk_trades)
+
 Benchee.run(
   %{
     "integer_path" => fn -> {:ok, _} = ExDatalog.materialize(integer_program) end,
@@ -128,6 +142,9 @@ Benchee.run(
     end,
     "finance_golden" => fn ->
       {:ok, _} = PositionsPnL.materialize(finance_trades, finance_marks, finance_allocs)
+    end,
+    "finance_desk" => fn ->
+      {:ok, _} = PositionsPnL.materialize(desk_trades, desk_marks, desk_allocs)
     end
   },
   warmup: 2,

@@ -314,4 +314,30 @@ defmodule ExDatalog.ProvenanceTest do
   defp cycle_nodes(%Explain.Node{children: children}) do
     Enum.flat_map(children, &cycle_nodes/1)
   end
+
+  describe "variables named like generated wildcards" do
+    for name <- ["__wildcard_x", "__wildcard_0", "__wildcard_1"], explain? <- [false, true] do
+      test "#{name} binds like any other variable, explain: #{explain?}" do
+        user = {:var, unquote(name)}
+
+        program =
+          ExDatalog.Program.new()
+          |> ExDatalog.Program.add_relation("a", [:integer, :integer, :integer])
+          |> ExDatalog.Program.add_relation("o", [:integer])
+          |> ExDatalog.Program.add_fact("a", [1, 2, 3])
+          |> ExDatalog.Program.add_rule(
+            ExDatalog.Rule.new(ExDatalog.Atom.new("o", [user]), [
+              {:positive, ExDatalog.Atom.new("a", [:wildcard, user, :wildcard])}
+            ])
+          )
+
+        assert {:ok, knowledge} = ExDatalog.materialize(program, explain: unquote(explain?))
+        assert ExDatalog.Knowledge.get(knowledge, "o") == MapSet.new([{2}])
+
+        if unquote(explain?) do
+          assert [%{body: [{"a", {1, 2, 3}}]}] = knowledge.provenance.fact_origins["o"][{2}]
+        end
+      end
+    end
+  end
 end

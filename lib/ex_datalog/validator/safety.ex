@@ -363,9 +363,9 @@ defmodule ExDatalog.Validator.Safety do
           end
 
         {:callback, callback}, acc ->
-          used =
-            ExDatalog.Callback.input_variables(callback) ++
-              List.wrap(ExDatalog.Callback.result_variable(callback))
+          # A callback result that collides with an output is reported by
+          # `check_aggregate_outputs/4`.
+          used = ExDatalog.Callback.input_variables(callback)
 
           if Enum.any?(used, &MapSet.member?(result_vars, &1)) do
             [

@@ -46,7 +46,11 @@ type is `reason: :type_mismatch`. A relation type `:banana`, or a string
 in an `:integer` column, is a validation error. `:any` remains an escape
 hatch over supported ground values.
 
-Decimal overflow is `reason: :arithmetic_limit`. Mixed or non-numeric
+The number of `arg_types` must match the number of arguments.
+
+Decimal overflow, in arithmetic or in `sum` and `avg`, is
+`reason: :arithmetic_limit`. An error raised while a rule runs carries
+`stratum`, `rule_id`, `iterations`, and `elapsed_ms`. Mixed or non-numeric
 aggregate input on an `:any` column is `reason: :invalid_aggregate_input`.
 A `sum`, `min`, `max`, or `avg` over a declared `:atom` or `:string`
 column is a validation error. List constants that contain unsupported

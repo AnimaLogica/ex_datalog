@@ -66,6 +66,9 @@ defmodule ExDatalog.Engine.Naive do
   @default_max_iterations 10_000
   @default_timeout_ms 30_000
 
+  # Where evaluation is, for errors thrown from inside a rule.
+  @progress_key :ex_datalog_eval
+
   @impl ExDatalog.Engine
   @doc """
   Returns the engine's stable identifier, `"naive"`.
@@ -269,7 +272,6 @@ defmodule ExDatalog.Engine.Naive do
             ir.strata,
             ir.rules,
             max_iterations,
-            deadline,
             storage_mod,
             base_origins,
             constraint_ctx
@@ -330,6 +332,7 @@ defmodule ExDatalog.Engine.Naive do
           {:error, %ExDatalog.EvaluationError{reason: :timeout, elapsed_ms: elapsed_ms}}
       after
         Deadline.clear()
+        Process.delete(@progress_key)
 
         case Process.get(state_key) do
           nil -> :ok
@@ -443,22 +446,25 @@ defmodule ExDatalog.Engine.Naive do
     %{ir | rules: Enum.map(rules, &unfreshen_rule/1)}
   end
 
+  # The compiler lists the variables it generated in `:wildcard_vars`.
   defp unfreshen_rule(%IR.Rule{body: body} = rule) do
-    %{rule | body: Enum.map(body, &unfreshen_literal/1)}
+    case Map.get(rule.metadata, :wildcard_vars, []) do
+      [] -> rule
+      generated -> %{rule | body: Enum.map(body, &unfreshen_literal(&1, generated))}
+    end
   end
 
-  defp unfreshen_literal({polarity, %IR.Atom{terms: terms} = atom})
-       when polarity in [:positive, :negative] do
+  defp unfreshen_literal({:positive, %IR.Atom{terms: terms} = atom}, generated) do
     terms =
       Enum.map(terms, fn
-        {:var, "__wildcard_" <> _} -> :wildcard
+        {:var, name} = term -> if name in generated, do: :wildcard, else: term
         term -> term
       end)
 
-    {polarity, %{atom | terms: terms}}
+    {:positive, %{atom | terms: terms}}
   end
 
-  defp unfreshen_literal(literal), do: literal
+  defp unfreshen_literal(literal, _generated), do: literal
 
   defp scope_from_opts(opts) do
     case Keyword.get(opts, :goal) do
@@ -586,7 +592,6 @@ defmodule ExDatalog.Engine.Naive do
          strata,
          rules,
          max_iterations,
-         timeout_ms,
          storage_mod,
          base_origins,
          ctx
@@ -602,8 +607,10 @@ defmodule ExDatalog.Engine.Naive do
       if stratum_rules == [] do
         {:cont, {s, total_iter, origins, term, nil}}
       else
+        Process.put(@progress_key, %{stratum: stratum_idx, iterations: total_iter, rule_id: nil})
+
         {new_state, iters, new_origins, stratum_term} =
-          eval_stratum(s, stratum_rules, max_iterations, timeout_ms, storage_mod, origins, ctx)
+          eval_stratum(s, stratum_rules, max_iterations, storage_mod, origins, ctx)
 
         continue_or_halt(
           stratum_term,
@@ -628,13 +635,12 @@ defmodule ExDatalog.Engine.Naive do
          state,
          rules,
          max_iterations,
-         timeout_ms,
          storage_mod,
          origins,
          constraint_ctx
        ) do
     all_rels = all_relation_names(rules)
-    deadline = timeout_ms
+    schemas = Keyword.get(constraint_ctx.opts, :schemas, %{})
 
     full = snapshot_facts(state, all_rels, storage_mod)
     delta = full
@@ -643,13 +649,13 @@ defmodule ExDatalog.Engine.Naive do
     ctx = %{
       state: state,
       rules: rules,
+      type_checks: Map.new(rules, &{&1.id, derived_type_checks(&1, schemas)}),
       full: full,
       delta: delta,
       old: old,
       all_rels: all_rels,
       iteration: 0,
       max_iterations: max_iterations,
-      deadline: deadline,
       storage_mod: storage_mod,
       origins: origins,
       constraint_ctx: constraint_ctx,
@@ -662,16 +668,23 @@ defmodule ExDatalog.Engine.Naive do
 
   defp fixpoint(ctx) do
     case run_pass(ctx) do
-      {:cont, next} -> fixpoint(next)
-      {:halt, done} -> done
+      {:cont, next} ->
+        update_progress(&%{&1 | iterations: &1.iterations + 1, rule_id: nil})
+        fixpoint(next)
+
+      {:halt, done} ->
+        done
     end
   end
 
-  defp run_pass(ctx) do
-    cond do
-      System.monotonic_time(:millisecond) > ctx.deadline ->
-        {:halt, %{ctx | termination: :timeout}}
+  defp update_progress(fun) do
+    Process.put(@progress_key, fun.(Process.get(@progress_key)))
+  end
 
+  defp run_pass(ctx) do
+    Deadline.check!()
+
+    cond do
       delta_empty?(ctx.delta, ctx.all_rels) and not empty_delta_pass?(ctx) ->
         {:halt, ctx}
 
@@ -688,8 +701,7 @@ defmodule ExDatalog.Engine.Naive do
   defp extra_pass(ctx) do
     track_origins = ctx.origins != nil
 
-    {derived, derived_origins} =
-      derive(ctx.rules, ctx.full, ctx.delta, ctx.old, track_origins, ctx.constraint_ctx)
+    {derived, derived_origins} = derive(ctx, track_origins)
 
     new_tuples = filter_new(derived, ctx.full)
 
@@ -720,8 +732,7 @@ defmodule ExDatalog.Engine.Naive do
   end
 
   defp iterate_body(ctx, track_origins) do
-    {derived_all, derived_origins} =
-      derive(ctx.rules, ctx.full, ctx.delta, ctx.old, track_origins, ctx.constraint_ctx)
+    {derived_all, derived_origins} = derive(ctx, track_origins)
 
     new_tuples = filter_new(derived_all, ctx.full)
 
@@ -735,6 +746,8 @@ defmodule ExDatalog.Engine.Naive do
     if all_mapsets_empty?(new_tuples) do
       {:halt, %{ctx | origins: origins}}
     else
+      # Last check before storage changes: a pass is kept whole or not at all.
+      Deadline.check!()
       state = insert_new(ctx.state, new_tuples, ctx.storage_mod)
       old = ctx.full
       full = merge_new(ctx.full, new_tuples)
@@ -753,13 +766,13 @@ defmodule ExDatalog.Engine.Naive do
     end
   end
 
-  defp derive(rules, full, delta, old, track_origins, constraint_ctx) do
-    schemas = Keyword.get(constraint_ctx.opts, :schemas, %{})
+  defp derive(ctx, track_origins) do
+    %{full: full, delta: delta, old: old, constraint_ctx: constraint_ctx} = ctx
 
     {derived, origins} =
-      Enum.reduce(rules, {%{}, %{}}, fn rule, {derived_acc, origins_acc} ->
+      Enum.reduce(ctx.rules, {%{}, %{}}, fn rule, {derived_acc, origins_acc} ->
         head_rel = rule.head.relation
-        Process.put(:ex_datalog_eval, %{rule_id: rule.id, stratum: rule.stratum})
+        update_progress(&%{&1 | rule_id: rule.id})
 
         # With origins tracked, each rule is evaluated once: the derivation
         # pairs carry the head tuples too. Heads already in `full` are
@@ -772,7 +785,8 @@ defmodule ExDatalog.Engine.Naive do
             {Evaluator.eval_rule_iteration(rule, full, delta, old, constraint_ctx), origins_acc}
           end
 
-        tuples = check_derived_types(tuples, rule, schemas)
+        Deadline.check!()
+        check_derived_types(tuples, Map.fetch!(ctx.type_checks, rule.id), rule)
 
         new_derived =
           Map.update(
@@ -788,16 +802,10 @@ defmodule ExDatalog.Engine.Naive do
     {derived, if(track_origins, do: origins, else: nil)}
   end
 
-  defp check_derived_types(tuples, rule, schemas) do
-    schema = Map.get(schemas, rule.head.relation)
-    checks = derived_type_checks(rule, schema, schemas)
+  defp check_derived_types(_tuples, [], _rule), do: :ok
 
-    if checks == [] do
-      tuples
-    else
-      Enum.each(tuples, &check_tuple_types(&1, checks, rule))
-      tuples
-    end
+  defp check_derived_types(tuples, checks, rule) do
+    Enum.each(tuples, &check_tuple_types(&1, checks, rule))
   end
 
   defp check_tuple_types(tuple, checks, rule) do
@@ -820,6 +828,11 @@ defmodule ExDatalog.Engine.Naive do
         )
       end
     end)
+  end
+
+  # Head columns that need a runtime type check. Worked out once per rule.
+  defp derived_type_checks(rule, schemas) do
+    derived_type_checks(rule, Map.get(schemas, rule.head.relation), schemas)
   end
 
   defp derived_type_checks(_rule, nil, _schemas), do: []
@@ -868,13 +881,14 @@ defmodule ExDatalog.Engine.Naive do
   defp positive_atom_binds?(_literal, _name, _type, _schemas), do: false
 
   defp enrich_evaluation_error(%ExDatalog.EvaluationError{} = error, start_time) do
-    info = Process.get(:ex_datalog_eval, %{})
+    info = Process.get(@progress_key, %{})
     elapsed_ms = div(System.monotonic_time(:microsecond) - start_time, 1000)
 
     %{
       error
       | stratum: error.stratum || Map.get(info, :stratum),
-        iterations: error.iterations || Map.get(info, :iteration),
+        iterations: error.iterations || Map.get(info, :iterations),
+        rule_id: error.rule_id || Map.get(info, :rule_id),
         elapsed_ms: error.elapsed_ms || elapsed_ms
     }
   end

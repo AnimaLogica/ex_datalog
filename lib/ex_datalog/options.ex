@@ -20,26 +20,16 @@ defmodule ExDatalog.Options do
   @roundings [:down, :half_up, :half_even, :ceiling, :floor, :half_down, :up]
 
   @spec validate(keyword()) :: :ok | {:error, ExDatalog.EvaluationError.t()}
-  def validate(opts) when is_list(opts) do
-    unknown = Keyword.keys(opts) -- @known
-
-    if unknown != [] do
-      {:error,
-       %ExDatalog.EvaluationError{
-         reason: :invalid_option,
-         detail: {:unknown_options, unknown}
-       }}
-    else
-      validate_values(opts)
+  def validate(opts) do
+    cond do
+      not Keyword.keyword?(opts) -> invalid(:options_must_be_a_keyword_list)
+      (unknown = Keyword.keys(opts) -- @known) != [] -> invalid({:unknown_options, unknown})
+      true -> validate_values(opts)
     end
   end
 
-  def validate(_opts) do
-    {:error,
-     %ExDatalog.EvaluationError{
-       reason: :invalid_option,
-       detail: :options_must_be_a_keyword_list
-     }}
+  defp invalid(detail) do
+    {:error, %ExDatalog.EvaluationError{reason: :invalid_option, detail: detail}}
   end
 
   defp validate_values(opts) do

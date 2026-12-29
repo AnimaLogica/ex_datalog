@@ -68,8 +68,7 @@ defmodule ExDatalog.AggregateSafetyTest do
         )
       )
 
-    assert {:error, errors} = ExDatalog.validate(program)
-    assert Enum.any?(errors, &(&1.kind == :aggregate_output_bound))
+    assert {:error, [%{kind: :aggregate_output_bound}]} = ExDatalog.validate(program)
   end
 
   test "an aggregate cannot overwrite a positive body variable" do

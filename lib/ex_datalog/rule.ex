@@ -46,7 +46,8 @@ defmodule ExDatalog.Rule do
   Constructs a new rule with a head atom and body literals.
 
   Body literals must be `{:positive, atom}` or `{:negative, atom}` tuples.
-  Constraints default to an empty list.
+  Constraints default to an empty list. The only option is `:group_by`, a list
+  of variable names; any other option raises `ArgumentError`.
 
   ## Examples
 
@@ -66,6 +67,8 @@ defmodule ExDatalog.Rule do
 
   def new(%Atom{} = head, body, constraints, opts)
       when is_list(body) and is_list(constraints) and is_list(opts) do
+    opts = Keyword.validate!(opts, [:group_by])
+
     %__MODULE__{
       head: head,
       body: body,
