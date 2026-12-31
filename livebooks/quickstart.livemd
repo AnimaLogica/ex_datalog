@@ -3,8 +3,9 @@
 # ExDatalog Quickstart
 
 ```elixir
+System.put_env("HEX_HOME", Path.join(System.tmp_dir!(), "hex_public"))
 Mix.install([
-    {:ex_datalog, path: Path.expand("..", __DIR__), env: :prod},
+  {:ex_datalog, "~> 0.7.1"}
 ])
 ```
 
@@ -132,12 +133,14 @@ program =
         positive: %ExDatalog.Atom{relation: "parent", terms: [var: "X", var: "Y"]},
         positive: %ExDatalog.Atom{relation: "ancestor", terms: [var: "Y", var: "Z"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "ancestor", terms: [var: "X", var: "Y"]},
       body: [positive: %ExDatalog.Atom{relation: "parent", terms: [var: "X", var: "Y"]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -376,7 +379,8 @@ program =
           right: {:const, "admin."},
           result: nil
         }
-      ]
+      ],
+      group_by: nil
     }
   ]
 }
@@ -585,6 +589,9 @@ program =
      "parent" => MapSet.new([alice: :bob, bob: :carol])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     goal: nil,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -594,11 +601,18 @@ program =
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
+     completeness: :complete,
+     termination: :fixpoint,
+     strategy_effective: :semi_naive,
      relation_sizes: %{"ancestor" => 3, "parent" => 2},
-     duration_us: 97,
-     iterations: 2
+     strategy_fallback: nil,
+     iterations: 2,
+     duration_us: 85,
+     completed_strata: 1
    },
    provenance: %{
      rules: %{
@@ -607,7 +621,7 @@ program =
          head: %ExDatalog.IR.Atom{relation: "ancestor", terms: [var: "X", var: "Y"]},
          body: [positive: %ExDatalog.IR.Atom{relation: "parent", terms: [var: "X", var: "Y"]}],
          stratum: 0,
-         metadata: %{}
+         metadata: %{group_by: nil, wildcard_vars: []}
        },
        1 => %ExDatalog.IR.Rule{
          id: 1,
@@ -617,7 +631,7 @@ program =
            positive: %ExDatalog.IR.Atom{relation: "ancestor", terms: [var: "Y", var: "Z"]}
          ],
          stratum: 0,
-         metadata: %{}
+         metadata: %{group_by: nil, wildcard_vars: []}
        }
      },
      fact_origins: %{
@@ -625,20 +639,13 @@ program =
          {:alice, :bob} => [
            %{id: {0, [{"parent", {:alice, :bob}}]}, body: [{"parent", {:alice, :bob}}], rule_id: 0}
          ],
-         {:alice, :carol} => [
-           %{
-             id: {1, [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}]},
-             body: [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}],
-             rule_id: 1
-           }
-         ],
-         {:bob, :carol} => [
-           %{id: {0, [{"parent", {:bob, :carol}}]}, body: [{"parent", {:bob, :carol}}], rule_id: 0}
-         ]
+         {:alice, ...} => [...],
+         ...
        },
-       "parent" => %{{:alice, :bob} => :base, {:bob, :carol} => :base}
+       ...
      }
-   }
+   },
+   ...
  }}
 ```
 
@@ -659,7 +666,8 @@ ExDatalog.Explain.explain(knowledge, "ancestor", {:alice, :bob})
    id: {"ancestor", {:alice, :bob}},
    cycle: false,
    missing: false,
-   grounds: [{"parent", {:alice, :bob}}]
+   grounds: [{"parent", {:alice, :bob}}],
+   aggregate: nil
  }}
 ```
 
@@ -689,13 +697,15 @@ ExDatalog.Explain.explain(knowledge, "ancestor", {:alice, :carol})
        id: {"ancestor", {:bob, :carol}},
        cycle: false,
        missing: false,
-       grounds: [{"parent", {:bob, :carol}}]
+       grounds: [{"parent", {:bob, :carol}}],
+       aggregate: nil
      }
    ],
    id: {"ancestor", {:alice, :carol}},
    cycle: false,
    missing: false,
-   grounds: [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}]
+   grounds: [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}],
+   aggregate: nil
  }}
 ```
 
@@ -711,6 +721,36 @@ from different inputs. `explain/3` returns the first derivation;
 
 ```elixir
 ExDatalog.Explain.explain_all(knowledge, "ancestor", {:alice, :carol})
+```
+
+<!-- livebook:{"output":true} -->
+
+```
+{:ok,
+ [
+   %ExDatalog.Explain.Node{
+     fact: {:alice, :carol},
+     rule_id: 1,
+     children: [
+       :base_fact,
+       %ExDatalog.Explain.Node{
+         fact: {:bob, :carol},
+         rule_id: 0,
+         children: [:base_fact],
+         id: {"ancestor", {:bob, :carol}},
+         cycle: false,
+         missing: false,
+         grounds: [{"parent", {:bob, :carol}}],
+         aggregate: nil
+       }
+     ],
+     id: {"ancestor", {:alice, :carol}},
+     cycle: false,
+     missing: false,
+     grounds: [{"parent", {:alice, :bob}}, {"ancestor", {:bob, :carol}}],
+     aggregate: nil
+   }
+ ]}
 ```
 
 Here there is only one, so the result is `{:ok, [tree]}` with the same tree as
@@ -829,6 +869,9 @@ Returns `{:error, "arity mismatch for relation \"edge\": expected 2 values, got 
  %ExDatalog.Knowledge{
    relations: %{"edge" => MapSet.new([a: :b, b: :c]), "path" => MapSet.new([a: :b, a: :c, b: :c])},
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     goal: nil,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :ets,
        indexed_lookup: true,
@@ -838,13 +881,25 @@ Returns `{:error, "arity mismatch for relation \"edge\": expected 2 values, got 
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
+     completeness: :complete,
+     termination: :fixpoint,
+     strategy_effective: :semi_naive,
      relation_sizes: %{"edge" => 2, "path" => 3},
-     duration_us: 167,
-     iterations: 2
+     strategy_fallback: nil,
+     iterations: 2,
+     duration_us: 192,
+     completed_strata: 1
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "edge" => %{arity: 2, types: [:atom, :atom]},
+     "path" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 

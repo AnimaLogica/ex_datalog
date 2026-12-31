@@ -2,7 +2,7 @@
 
 ```elixir
 Mix.install([
-  {:ex_datalog, "~> 0.7.0"}
+  {:ex_datalog, "~> 0.7.1"}
 ])
 
 # Local checkout alternative:

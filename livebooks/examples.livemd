@@ -4,8 +4,10 @@
 
 ```elixir
 Mix.install([
-    {:ex_datalog, path: Path.expand("..", __DIR__), env: :prod},
+    # {:ex_datalog, path: Path.expand("..", __DIR__), env: :prod},
+    {:ex_datalog, "~> 0.7.1"}
 ])
+
 ```
 
 ## Introduction
@@ -70,14 +72,16 @@ program =
         positive: %ExDatalog.Atom{relation: "has_role", terms: [var: "User", var: "ParentRole"]},
         positive: %ExDatalog.Atom{relation: "role_parent", terms: [var: "ParentRole", var: "Role"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "has_role", terms: [var: "User", var: "Role"]},
       body: [
         positive: %ExDatalog.Atom{relation: "user_direct_role", terms: [var: "User", var: "Role"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -116,6 +120,14 @@ This dataset models a three-tier role hierarchy (admin, editor, viewer) and assi
      "user_direct_role" => MapSet.new([alice: :admin, bob: :editor, charlie: :viewer])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"has_role" => 6, "role_parent" => 2, "user_direct_role" => 3},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 3,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -125,13 +137,21 @@ This dataset models a three-tier role hierarchy (admin, editor, viewer) and assi
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 4760,
-     iterations: 3,
-     relation_sizes: %{"has_role" => 6, "role_parent" => 2, "user_direct_role" => 3}
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 6582
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "has_role" => %{arity: 2, types: [:atom, :atom]},
+     "role_parent" => %{arity: 2, types: [:atom, :atom]},
+     "user_direct_role" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -223,7 +243,8 @@ program =
           terms: [var: "Component", var: "SubPart"]
         }
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "contains_part", terms: [var: "Assembly", var: "Part"]},
@@ -233,7 +254,8 @@ program =
           terms: [var: "Assembly", var: "Part"]
         }
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -291,6 +313,14 @@ Let's model the classic manufacturing example of a bicycle. A hierarchical manuf
      ])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"contains_part" => 14, "direct_component" => 8},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 2,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -300,13 +330,20 @@ Let's model the classic manufacturing example of a bicycle. A hierarchical manuf
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 98,
-     iterations: 2,
-     relation_sizes: %{"contains_part" => 14, "direct_component" => 8}
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 299
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "contains_part" => %{arity: 2, types: [:atom, :atom]},
+     "direct_component" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -399,7 +436,8 @@ program =
       ],
       constraints: [
         %ExDatalog.Constraint{op: :neq, left: {:var, "A"}, right: {:var, "C"}, result: nil}
-      ]
+      ],
+      group_by: nil
     }
   ]
 }
@@ -434,6 +472,14 @@ A small social graph of four users where relationships naturally overlap. It spe
      "recommendation" => MapSet.new([alice: :charlie])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"friend" => 4, "recommendation" => 1},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 1,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -443,13 +489,20 @@ A small social graph of four users where relationships naturally overlap. It spe
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 3108,
-     iterations: 1,
-     relation_sizes: %{"friend" => 4, "recommendation" => 1}
+     strategy_fallback: nil,
+     completed_strata: 2,
+     duration_us: 4672
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "friend" => %{arity: 2, types: [:atom, :atom]},
+     "recommendation" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -556,7 +609,8 @@ program =
         positive: %ExDatalog.Atom{relation: "data_flow", terms: [var: "From", var: "To"]},
         negative: %ExDatalog.Atom{relation: "tainted", terms: [var: "From"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "vulnerability", terms: [var: "Sink"]},
@@ -564,7 +618,8 @@ program =
         positive: %ExDatalog.Atom{relation: "sink", terms: [var: "Sink"]},
         positive: %ExDatalog.Atom{relation: "tainted", terms: [var: "Sink"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "tainted", terms: [var: "To"]},
@@ -572,12 +627,14 @@ program =
         positive: %ExDatalog.Atom{relation: "tainted", terms: [var: "From"]},
         positive: %ExDatalog.Atom{relation: "data_flow", terms: [var: "From", var: "To"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "tainted", terms: [var: "Node"]},
       body: [positive: %ExDatalog.Atom{relation: "source", terms: [var: "Node"]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -600,8 +657,6 @@ Before the rules run, the engine knows about three basic facts (which we fed it 
 
 #### Rule 1: The Base Case (Where does taint start?)
 
-<!-- livebook:{"force_markdown":true} -->
-
 ```text
     {"tainted", [:Node]},
     [{:positive, {"source", [:Node]}}]
@@ -612,8 +667,6 @@ Plain English: If a `Node` is a `source`, then that `Node` is `tainted`.
 How it works: This is the starting point. It looks at all our facts and says, "Ah, 'user_input' is a source. Therefore, I will now label 'user_input' as tainted."
 
 ### Rule 2: The Recursive Case (How does taint spread?)
-
-<!-- livebook:{"force_markdown":true} -->
 
 ```text
   {"tainted", [:To]},
@@ -634,8 +687,6 @@ How it works: This is the engine's superpower. Because it's a recursive rule, th
 
 #### Rule 3: The Vulnerability Check (Did something bad happen?)
 
-<!-- livebook:{"force_markdown":true} -->
-
 ```text
 {"vulnerability", [:Sink]},
 [
@@ -649,8 +700,6 @@ Plain English: If a node is a `sink` (a sensitive execution point), AND that exa
 How it works: After the "infection" finishes spreading in Rule 2, this rule checks the damage. It asks: "Did the taint ever reach our sensitive SQL query node?" If yes, it flags it as a vulnerability so the security team can fix it.
 
 #### Rule 4: Which data flows are safe?
-
-<!-- livebook:{"force_markdown":true} -->
 
 ```text
     {"safe_flow", [:From, :To]},
@@ -742,6 +791,21 @@ This simulates an execution pipeline where untrusted user input flows through in
      "vulnerability" => MapSet.new([{:sql_query}])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{
+       "data_flow" => 4,
+       "safe_flow" => 1,
+       "sink" => 1,
+       "source" => 1,
+       "tainted" => 4,
+       "vulnerability" => 1
+     },
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 6,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -751,20 +815,24 @@ This simulates an execution pipeline where untrusted user input flows through in
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 129,
-     iterations: 6,
-     relation_sizes: %{
-       "data_flow" => 4,
-       "safe_flow" => 1,
-       "sink" => 1,
-       "source" => 1,
-       "tainted" => 4,
-       "vulnerability" => 1
-     }
+     strategy_fallback: nil,
+     completed_strata: 2,
+     duration_us: 224
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "data_flow" => %{arity: 2, types: [:atom, :atom]},
+     "safe_flow" => %{arity: 2, types: [:atom, :atom]},
+     "sink" => %{arity: 1, types: [:atom]},
+     "source" => %{arity: 1, types: [:atom]},
+     "tainted" => %{arity: 1, types: [:atom]},
+     "vulnerability" => %{arity: 1, types: [:atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -870,7 +938,8 @@ program =
       body: [
         positive: %ExDatalog.Atom{relation: "money_path", terms: [var: "Account", var: "Account"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "money_path", terms: [var: "A", var: "C"]},
@@ -878,12 +947,14 @@ program =
         positive: %ExDatalog.Atom{relation: "money_path", terms: [var: "A", var: "B"]},
         positive: %ExDatalog.Atom{relation: "transfer", terms: [var: "B", var: "C"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "money_path", terms: [var: "A", var: "B"]},
       body: [positive: %ExDatalog.Atom{relation: "transfer", terms: [var: "A", var: "B"]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -945,6 +1016,14 @@ A sequence of financial transfers that forms a closed, cyclic loop between three
      ])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"fraud_ring" => 4, "money_path" => 17, "transfer" => 6},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 4,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -954,13 +1033,21 @@ A sequence of financial transfers that forms a closed, cyclic loop between three
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 281,
-     iterations: 4,
-     relation_sizes: %{"fraud_ring" => 4, "money_path" => 17, "transfer" => 6}
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 248
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "fraud_ring" => %{arity: 1, types: [:atom]},
+     "money_path" => %{arity: 2, types: [:atom, :atom]},
+     "transfer" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -1061,7 +1148,8 @@ program =
         positive: %ExDatalog.Atom{relation: "link", terms: [var: "B", var: "C"]},
         negative: %ExDatalog.Atom{relation: "offline", terms: [var: "C"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "reachable", terms: [var: "A", var: "B"]},
@@ -1069,7 +1157,8 @@ program =
         positive: %ExDatalog.Atom{relation: "link", terms: [var: "A", var: "B"]},
         negative: %ExDatalog.Atom{relation: "offline", terms: [var: "B"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -1120,6 +1209,14 @@ Let's build a network where a client talks to two load balancers (proxies), whic
      ])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"link" => 5, "offline" => 1, "reachable" => 8},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 3,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -1129,13 +1226,21 @@ Let's build a network where a client talks to two load balancers (proxies), whic
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 234,
-     iterations: 3,
-     relation_sizes: %{"link" => 5, "offline" => 1, "reachable" => 8}
+     strategy_fallback: nil,
+     completed_strata: 2,
+     duration_us: 143
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "link" => %{arity: 2, types: [:atom, :atom]},
+     "offline" => %{arity: 1, types: [:atom]},
+     "reachable" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -1260,7 +1365,8 @@ program =
       ],
       constraints: [
         %ExDatalog.Constraint{op: :lt, left: {:var, "Balance"}, right: {:const, 500}, result: nil}
-      ]
+      ],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "checkout_approved", terms: [var: "AccountID"]},
@@ -1273,7 +1379,8 @@ program =
       ],
       constraints: [
         %ExDatalog.Constraint{op: :gte, left: {:var, "PP"}, right: {:var, "Cart"}, result: nil}
-      ]
+      ],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "purchasing_power", terms: [var: "AccountID", var: "Total"]},
@@ -1284,7 +1391,8 @@ program =
         },
         positive: %ExDatalog.Atom{relation: "credit_limit", terms: [var: "AccountID", var: "Limit"]}
       ],
-      constraints: [%ExDatalog.Constraint{op: :add, left: {:var, ...}, ...}]
+      constraints: [%ExDatalog.Constraint{op: :add, ...}],
+      ...
     }
   ]
 }
@@ -1328,6 +1436,21 @@ Let's feed it three distinct customer scenarios:
      "purchasing_power" => MapSet.new([acct_123: 6500, acct_456: 1200, acct_789: 4000])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{
+       "account_balance" => 3,
+       "cart_total" => 3,
+       "checkout_approved" => 2,
+       "credit_limit" => 3,
+       "low_cash_alert" => 1,
+       "purchasing_power" => 3
+     },
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 2,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -1337,20 +1460,24 @@ Let's feed it three distinct customer scenarios:
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 4008,
-     iterations: 2,
-     relation_sizes: %{
-       "account_balance" => 3,
-       "cart_total" => 3,
-       "checkout_approved" => 2,
-       "credit_limit" => 3,
-       "low_cash_alert" => 1,
-       "purchasing_power" => 3
-     }
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 3700
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "account_balance" => %{arity: 2, types: [:atom, :integer]},
+     "cart_total" => %{arity: 2, types: [:atom, :integer]},
+     "checkout_approved" => %{arity: 1, types: [:atom]},
+     "credit_limit" => %{arity: 2, types: [:atom, :integer]},
+     "low_cash_alert" => %{arity: 1, types: [:atom]},
+     "purchasing_power" => %{arity: 2, types: [:atom, :integer]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -1476,12 +1603,14 @@ program =
           terms: [var: "Dep", var: "TransDep"]
         }
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "requires_package", terms: [var: "Pkg", var: "Dep"]},
       body: [positive: %ExDatalog.Atom{relation: "depends_on", terms: [var: "Pkg", var: "Dep"]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -1510,6 +1639,14 @@ A linear software dependency tree where a high-level framework (`phoenix`) relie
      "requires_package" => MapSet.new([ecto: :postgrex, phoenix: :mime, phoenix: :plug, plug: :mime])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"depends_on" => 3, "requires_package" => 4},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 2,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -1519,13 +1656,20 @@ A linear software dependency tree where a high-level framework (`phoenix`) relie
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 61,
-     iterations: 2,
-     relation_sizes: %{"depends_on" => 3, "requires_package" => 4}
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 112
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "depends_on" => %{arity: 2, types: [:atom, :atom]},
+     "requires_package" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -1625,14 +1769,16 @@ program =
           terms: [var: "SuperClass", var: "Prop"]
         }
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "inherits_property", terms: [var: "Entity", var: "Prop"]},
       body: [
         positive: %ExDatalog.Atom{relation: "has_property", terms: [var: "Entity", var: "Prop"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -1679,6 +1825,14 @@ We build a simple biological taxonomy. Notice we never explicitly say a Golden R
      "is_a" => MapSet.new([dog: :mammal, golden_retriever: :dog, mammal: :animal])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"has_property" => 3, "inherits_property" => 9, "is_a" => 3},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 4,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -1688,13 +1842,21 @@ We build a simple biological taxonomy. Notice we never explicitly say a Golden R
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 107,
-     iterations: 4,
-     relation_sizes: %{"has_property" => 3, "inherits_property" => 9, "is_a" => 3}
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 257
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "has_property" => %{arity: 2, types: [:atom, :atom]},
+     "inherits_property" => %{arity: 2, types: [:atom, :atom]},
+     "is_a" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -1795,7 +1957,8 @@ program =
           terms: [var: "MidLevelManager", var: "Employee"]
         }
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{
@@ -1805,7 +1968,8 @@ program =
       body: [
         positive: %ExDatalog.Atom{relation: "manages", terms: [var: "Manager", var: "Employee"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -1851,6 +2015,14 @@ A direct management chain linking a C-level executive down through middle manage
      ])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{"in_reporting_chain" => 9, "manages" => 4},
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 3,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -1860,13 +2032,20 @@ A direct management chain linking a C-level executive down through middle manage
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 145,
-     iterations: 3,
-     relation_sizes: %{"in_reporting_chain" => 9, "manages" => 4}
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 138
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "in_reporting_chain" => %{arity: 2, types: [:atom, :atom]},
+     "manages" => %{arity: 2, types: [:atom, :atom]}
+   },
+   internal_relations: MapSet.new([])
  }}
 ```
 
@@ -2066,7 +2245,8 @@ program =
           right: {:const, 100},
           result: {:var, "FinalAmount"}
         }
-      ]
+      ],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{
@@ -2083,7 +2263,8 @@ program =
           terms: [var: "Sender", var: "Receiver", var: "Pct"]
         }
       ],
-      constraints: [%ExDatalog.Constraint{op: :mul, left: {:var, ...}, ...}, ...]
+      constraints: [%ExDatalog.Constraint{op: :mul, left: {...}, ...}, ...],
+      ...
     }
   ]
 }
@@ -2133,6 +2314,19 @@ Let's simulate a $10,000 rent invoice hitting the Facilities cost center. Facili
      ])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{
+       "assessment_rule" => 4,
+       "direct_allocation" => 2,
+       "posted_cost" => 1,
+       "transitive_allocation" => 2
+     },
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 2,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -2142,18 +2336,22 @@ Let's simulate a $10,000 rent invoice hitting the Facilities cost center. Facili
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 164,
-     iterations: 2,
-     relation_sizes: %{
-       "assessment_rule" => 4,
-       "direct_allocation" => 2,
-       "posted_cost" => 1,
-       "transitive_allocation" => 2
-     }
+     strategy_fallback: nil,
+     completed_strata: 1,
+     duration_us: 60
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "assessment_rule" => %{arity: 3, types: [:atom, :atom, :integer]},
+     "direct_allocation" => %{arity: 4, types: [:atom, :atom, :atom, :integer]},
+     "posted_cost" => %{arity: 3, types: [:atom, :atom, :integer]},
+     "transitive_allocation" => %{arity: 4, types: [:atom, ...]}
+   },
+   ...
  }}
 ```
 
@@ -2274,17 +2472,20 @@ program =
         positive: %ExDatalog.Atom{relation: "function", terms: [var: "F"]},
         negative: %ExDatalog.Atom{relation: "reachable", terms: [var: "F"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "function", terms: [var: "F"]},
       body: [positive: %ExDatalog.Atom{relation: "calls", terms: [:wildcard, {:var, "F"}]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "function", terms: [var: "F"]},
       body: [positive: %ExDatalog.Atom{relation: "calls", terms: [{:var, "F"}, :wildcard]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "reachable", terms: [var: "Callee"]},
@@ -2292,12 +2493,14 @@ program =
         positive: %ExDatalog.Atom{relation: "reachable", terms: [var: "Caller"]},
         positive: %ExDatalog.Atom{relation: "calls", terms: [var: "Caller", var: "Callee"]}
       ],
-      constraints: []
+      constraints: [],
+      group_by: nil
     },
     %ExDatalog.Rule{
       head: %ExDatalog.Atom{relation: "reachable", terms: [var: "Func"]},
       body: [positive: %ExDatalog.Atom{relation: "entry_point", terms: [var: "Func"]}],
-      constraints: []
+      constraints: [],
+      group_by: nil
     }
   ]
 }
@@ -2356,6 +2559,20 @@ We will simulate a program where `main` calls standard application logic, but th
      "reachable" => MapSet.new([{:draw_ui}, {:init}, {:load_config}, {:main}, {:render}])
    },
    stats: %{
+     scope: :global,
+     strategy: :semi_naive,
+     relation_sizes: %{
+       "calls" => 6,
+       "dead_function" => 3,
+       "entry_point" => 1,
+       "function" => 8,
+       "reachable" => 5
+     },
+     goal: nil,
+     strategy_effective: :semi_naive,
+     iterations: 4,
+     completeness: :complete,
+     termination: :fixpoint,
      capabilities: %ExDatalog.Capabilities{
        storage_type: :map,
        indexed_lookup: false,
@@ -2365,19 +2582,23 @@ We will simulate a program where `main` calls standard application logic, but th
        type_predicates: true,
        string_predicates: true,
        provenance: true,
+       aggregate_constraints: true,
+       beam_callbacks: true,
        external_execution: false
      },
-     duration_us: 181,
-     iterations: 4,
-     relation_sizes: %{
-       "calls" => 6,
-       "dead_function" => 3,
-       "entry_point" => 1,
-       "function" => 8,
-       "reachable" => 5
-     }
+     strategy_fallback: nil,
+     completed_strata: 2,
+     duration_us: 168
    },
-   provenance: nil
+   provenance: nil,
+   schemas: %{
+     "calls" => %{arity: 2, types: [:atom, :atom]},
+     "dead_function" => %{arity: 1, types: [:atom]},
+     "entry_point" => %{arity: 1, types: [:atom]},
+     "function" => %{arity: 1, types: [:atom]},
+     "reachable" => %{arity: 1, types: [:atom]}
+   },
+   ...
  }}
 ```
 

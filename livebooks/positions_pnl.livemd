@@ -2,7 +2,7 @@
 
 ```elixir
 Mix.install([
-  {:ex_datalog, "~> 0.7.0"}
+  {:ex_datalog, "~> 0.7.1"}
 ])
 
 # Local checkout alternative:
@@ -363,10 +363,10 @@ knowledge
 Expected:
 
 | Book / instrument | Position | Remaining cost | Market value | Realized | Unrealized | Total |
-|---|---:|---:|---:|---:|---:|---:|
-| Alpha / XYZ | 30 | 360 | 420 | 560 | 60 | 620 |
-| Alpha / ABC | 10 | 200 | 180 | 0 | -20 | -20 |
-| Beta / XYZ | 5 | 55 | 70 | 0 | 15 | 15 |
+| ----------------- | -------: | -------------: | -----------: | -------: | ---------: | ----: |
+| Alpha / XYZ       | 30       | 360            | 420          | 560      | 60         | 620   |
+| Alpha / ABC       | 10       | 200            | 180          | 0        | -20        | -20   |
+| Beta / XYZ        | 5        | 55             | 70           | 0        | 15         | 15    |
 
 Alpha book total 600. Beta book total 15.
 

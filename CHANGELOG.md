@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.7.1](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.7.1) (2026-12-31)
+
+### Changed
+
+- Quickstart, examples, DSL, and P&L Livebooks install
+  `{:ex_datalog, "~> 0.7.1"}` from Hex.
+- Saved Livebook outputs match v0.7 knowledge, stats, provenance, and
+  explain structs, including `group_by`, completeness, and aggregate
+  evidence fields.
+- The P&L expected-results table is aligned for reading.
+- Version bumped from 0.7.0 to 0.7.1.
+- Suite: 1,342 passed (1,133 tests, 194 doctests, 15 properties).
+
+### Deferred
+
+- `:boolean`, `:date`, `:datetime`, `:float`, and `import_rules` remain
+  deferred.
+- Abduction is still a time-boxed spike, not a public API.
+
 ## [v0.7.0](https://github.com/AnimaLogica/ex_datalog/releases/tag/v0.7.0) (2026-12-28)
 
 ### Changed (breaking)
