@@ -148,6 +148,12 @@ defmodule ExDatalog.Schema do
   `add`, `sub`, `mul`, `div`, `is_integer`, `is_binary`, `is_atom`,
   `starts_with`, `contains`, `member`.
 
+  A rule or query body always reads these names, the aggregate names, and
+  `group_by` as built-ins. If a relation or predicate has the same name and
+  arity as a built-in used in a body, compilation raises
+  `ExDatalog.DSL.CompileError`. Choose another name, such as `in_group`
+  instead of `member`.
+
   ## Query DSL
 
   Queries define named post-materialization lookups:
@@ -210,6 +216,28 @@ defmodule ExDatalog.Schema do
   builder APIs (`Program.add_relation/3`, `Program.add_fact/3`,
   `Program.add_rule/2,3,4`, `ExDatalog.materialize/2`) continue to work.
   """
+
+  # Names that a rule or query body reads as built-ins, not as relations.
+  @aggregate_ops [:count, :sum, :min, :max, :avg, :count_distinct]
+
+  @constraint_ops [
+    :eq,
+    :neq,
+    :gt,
+    :gte,
+    :lt,
+    :lte,
+    :add,
+    :sub,
+    :mul,
+    :div,
+    :is_integer,
+    :is_binary,
+    :is_atom,
+    :starts_with,
+    :contains,
+    :member
+  ]
 
   defmodule Field do
     @moduledoc """
@@ -279,6 +307,7 @@ defmodule ExDatalog.Schema do
       Module.register_attribute(__MODULE__, :ex_datalog_rules, accumulate: true)
       Module.register_attribute(__MODULE__, :ex_datalog_queries, accumulate: true)
       Module.register_attribute(__MODULE__, :ex_datalog_predicates, accumulate: true)
+      Module.register_attribute(__MODULE__, :ex_datalog_builtin_calls, accumulate: true)
 
       @before_compile ExDatalog.Schema
     end
@@ -286,6 +315,12 @@ defmodule ExDatalog.Schema do
 
   @doc false
   defmacro __before_compile__(env) do
+    # Catches names declared after the rule or query that calls them.
+    env.module
+    |> Module.get_attribute(:ex_datalog_builtin_calls)
+    |> Enum.reverse()
+    |> Enum.each(&reject_name_clash!(env.module, &1))
+
     relations = Module.get_attribute(env.module, :ex_datalog_relations) |> Enum.reverse()
     facts = Module.get_attribute(env.module, :ex_datalog_facts) |> Enum.reverse()
     rules = Module.get_attribute(env.module, :ex_datalog_rules) |> Enum.reverse()
@@ -917,11 +952,64 @@ defmodule ExDatalog.Schema do
   @doc false
   def __register_rule__(module, head, body) do
     {head_rel, head_terms} = parse_rule_head(head)
+    register_builtin_calls(module, "rule #{head_rel}/#{length(head_terms)}", body)
     {body_literals, constraints, group_by} = parse_rule_body(body)
 
     rule_data = {{head_rel, head_terms}, body_literals, constraints, group_by}
     Module.put_attribute(module, :ex_datalog_rules, rule_data)
   end
+
+  # A body call such as `member(X, G)` is read as the built-in, so a relation or
+  # predicate of the same name and arity would be silently ignored.
+  defp register_builtin_calls(module, owner, body) do
+    body
+    |> body_expressions()
+    |> Enum.flat_map(&builtin_call/1)
+    |> Enum.each(fn {kind, op, arity} ->
+      call = {owner, kind, op, arity}
+      reject_name_clash!(module, call)
+      Module.put_attribute(module, :ex_datalog_builtin_calls, call)
+    end)
+  end
+
+  defp body_expressions({:__block__, _, expressions}), do: expressions
+  defp body_expressions(expression), do: [expression]
+
+  # A literal list cannot be a relation argument, so this is always the constraint.
+  defp builtin_call({:member, _, [_element, list]}) when is_list(list), do: []
+
+  defp builtin_call({op, _, args}) when op in @constraint_ops and is_list(args),
+    do: [{"constraint", op, length(args)}]
+
+  defp builtin_call({op, _, [_input, _result]}) when op in @aggregate_ops,
+    do: [{"aggregate", op, 2}]
+
+  defp builtin_call({:group_by, _, args}) when is_list(args),
+    do: [{"clause", :group_by, length(args)}]
+
+  defp builtin_call(_other), do: []
+
+  defp reject_name_clash!(module, {owner, kind, op, arity}) do
+    relations = Module.get_attribute(module, :ex_datalog_relations)
+    predicates = Module.get_attribute(module, :ex_datalog_predicates)
+
+    declared =
+      cond do
+        Enum.any?(relations, &(&1.name == op and length(&1.fields) == arity)) -> "relation"
+        Enum.any?(predicates, &(&1.name == op and predicate_arity(&1) == arity)) -> "predicate"
+        true -> nil
+      end
+
+    if declared do
+      raise ExDatalog.DSL.CompileError,
+        message:
+          "#{owner}: #{op}/#{arity} is ambiguous because #{declared} #{inspect(op)} has the " <>
+            "same name as the built-in #{op} #{kind}; rename the #{declared}"
+    end
+  end
+
+  defp predicate_arity(%{return_type: :value, arg_types: types}), do: length(types) + 1
+  defp predicate_arity(%{arg_types: types}), do: length(types)
 
   defp parse_rule_head({head_atom, _context, args}) when is_atom(head_atom) and is_list(args) do
     {Atom.to_string(head_atom), Enum.map(args, &parse_term/1)}
@@ -1055,34 +1143,13 @@ defmodule ExDatalog.Schema do
     {:group_by, vars}
   end
 
-  aggregate_ops = [:count, :sum, :min, :max, :avg, :count_distinct]
-
-  Enum.each(aggregate_ops, fn op ->
+  Enum.each(@aggregate_ops, fn op ->
     defp parse_body_call({unquote(op), _, [input, result]}) do
       {:constraint, build_aggregate(unquote(op), input, result)}
     end
   end)
 
-  constraint_ops = [
-    :eq,
-    :neq,
-    :gt,
-    :gte,
-    :lt,
-    :lte,
-    :add,
-    :sub,
-    :mul,
-    :div,
-    :is_integer,
-    :is_binary,
-    :is_atom,
-    :starts_with,
-    :contains,
-    :member
-  ]
-
-  Enum.each(constraint_ops, fn op ->
+  Enum.each(@constraint_ops, fn op ->
     defp parse_body_call({unquote(op), _, args}) when is_list(args) do
       {:constraint, build_constraint(unquote(op), args)}
     end
@@ -1212,6 +1279,7 @@ defmodule ExDatalog.Schema do
   @doc false
   def __register_param_query__(module, name, params, block) do
     {find_vars, body_block} = parse_conjunctive_query_block(name, block)
+    register_builtin_calls(module, "query #{name}", body_block)
     {body_literals, constraints, group_by} = parse_rule_body(body_block)
 
     if group_by do

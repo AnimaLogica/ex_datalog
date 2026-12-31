@@ -49,7 +49,7 @@ It continues to influence modern databases, compilers, static analysis tools, kn
 - **Provenance / derivation explain** (`explain: true`)
 - **Telemetry** integration (`:telemetry` events for query/planner lifecycle)
 - **Deterministic**: same program + same facts = same result regardless of backend
-- 1,306 tests, 0 failures, credo clean
+- 1,355 tests, 0 failures, credo clean
 
 ## Installation
 
@@ -58,7 +58,7 @@ Add `ex_datalog` to your dependencies in `mix.exs`:
 ```elixir
 def deps do
   [
-    {:ex_datalog, "~> 0.7.0"}
+    {:ex_datalog, "~> 0.7.1"}
   ]
 end
 ```
@@ -595,6 +595,7 @@ The following references are highly recommended for understanding both the theor
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
 | v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
 | v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, abduction feasibility prototype (not a public API), P&L Livebook; 1,339 tests |
+| v0.7.1 | Livebook Hex installs and refreshed v0.7 outputs; 1,355 tests |
 
 ### Planned
 
@@ -602,14 +603,14 @@ Each release has one theme. Scope may change before a release ships.
 
 | Version | Theme | Goal-directed reasoning additions |
 |---|---|---|
-| v0.7.1 | Abductive Reasoning | Missing facts, alternative hypotheses, minimal explanations |
+| v0.7.2 | Abductive Reasoning | Missing facts, alternative hypotheses, minimal explanations |
 | v0.8.0 | Performance and Planning | Prepared programs, indexed joins, reverse rule indexes |
 | v0.8.1 | Efficient Goal-directed Reasoning | Tabled backward search, memoization, search pruning |
 | v0.9.0 | Living Knowledge | Incremental evaluation, retraction, subscriptions |
 | v0.9.1 | Active Knowledge Acquisition | Question ranking, conversational sessions, hypothesis invalidation |
 | v1.0.0 | Production Reasoning | Stable APIs, correctness guarantees, bounded execution |
 
-v0.7.1 also carries the work deferred from v0.7.0: the `:boolean`, `:date`,
+v0.7.2 also carries the work deferred from v0.7.0: the `:boolean`, `:date`,
 `:datetime`, and `:float` types, and `import_rules`.
 
 ## License

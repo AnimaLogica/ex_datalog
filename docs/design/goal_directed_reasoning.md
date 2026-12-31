@@ -64,11 +64,12 @@ rules, contradictory evidence, non-ground goals, and callback or
 incomplete materialization are errors or explicit unsupported results.
 They are not treated as proof that a goal is impossible.
 
-## v0.7.1 handoff
+## v0.7.2 handoff
 
-A production bounded `abduce` / `why_not` API belongs in v0.7.1: missing
+A production bounded `abduce` / `why_not` API belongs in v0.7.2: missing
 facts, alternative hypotheses, and minimal explanations, with certified
-completeness flags and a documented result type. Later releases build on it:
+completeness flags and a documented result type. v0.7.1 does not ship
+that API. Later releases build on it:
 
 - v0.8.0 adds prepared programs, indexed joins, and reverse rule indexes.
 - v0.8.1 adds tabled backward search, memoization, and search pruning.

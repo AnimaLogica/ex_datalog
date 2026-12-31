@@ -138,6 +138,10 @@ Supported constraint names in the DSL: `eq`, `neq`, `gt`, `gte`, `lt`, `lte`,
 `add`, `sub`, `mul`, `div`, `is_integer`, `is_binary`, `is_atom`,
 `starts_with`, `contains`, `member`.
 
+Rule bodies always read these names, the aggregate names, and `group_by` as
+built-ins. A relation with the same name and arity as a built-in used in a
+body is a compile error, so give it another name.
+
 ## Materialization
 
 ### Builder API
