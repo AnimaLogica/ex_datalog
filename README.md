@@ -49,7 +49,7 @@ It continues to influence modern databases, compilers, static analysis tools, kn
 - **Provenance / derivation explain** (`explain: true`)
 - **Telemetry** integration (`:telemetry` events for query/planner lifecycle)
 - **Deterministic**: same program + same facts = same result regardless of backend
-- 1,342 tests, 0 failures, credo clean
+- 1,355 tests, 0 failures, credo clean
 
 ## Installation
 
@@ -595,7 +595,7 @@ The following references are highly recommended for understanding both the theor
 | v0.5.0 | Aggregates (`count`/`sum`/`min`/`max`), BEAM callback predicates, query planner, magic sets (experimental), runtime facts API, 871 tests |
 | v0.6.0 | Provenance keeps every derivation, with grounded bodies; `explain_all/3`; 881 tests |
 | v0.7.0 | Fail-closed evaluation, enforced types, Decimal, multi-aggregates, parameterized queries, abduction feasibility prototype (not a public API), P&L Livebook; 1,339 tests |
-| v0.7.1 | Livebook Hex installs and refreshed v0.7 outputs; 1,342 tests |
+| v0.7.1 | Livebook Hex installs and refreshed v0.7 outputs; 1,355 tests |
 
 ### Planned
 

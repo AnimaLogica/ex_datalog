@@ -15,8 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explain structs, including `group_by`, completeness, and aggregate
   evidence fields.
 - The P&L expected-results table is aligned for reading.
+- A schema rule or `where do` query that calls a built-in, such as `member/2`
+  or `count/2`, raises `ExDatalog.DSL.CompileError` if a relation or predicate
+  has the same name and arity. Previously the call was read as the built-in
+  and the relation was ignored.
 - Version bumped from 0.7.0 to 0.7.1.
-- Suite: 1,342 passed (1,133 tests, 194 doctests, 15 properties).
+- Suite: 1,355 passed (1,146 tests, 194 doctests, 15 properties).
 
 ### Deferred
 
