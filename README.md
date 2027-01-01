@@ -555,7 +555,7 @@ The following references are highly recommended for understanding both the theor
   - High-performance Datalog engine widely used in static analysis and security research.
   - Excellent resource for understanding scalable and compiled Datalog execution.
 
-- [Differential Datalog (DDlog)](https://github.com/vmware/differential-datalog)
+- [Differential Datalog (DDlog)](https://github.com/vmware-archive/differential-datalog)
   - Incremental and streaming-oriented Datalog system built on differential dataflow.
   - Useful for understanding reactive and continuously updated derived state.
 
